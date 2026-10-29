@@ -96,6 +96,8 @@
   <span id="padTag" title="Gamepads — browsers only expose a pad after you press any button on it (anti-fingerprinting). The agent maps it with --pad-profile (android keys in --ldplayer mode, WASD-style keys otherwise)">pad: 0</span>
   <button id="grabBtn" title="Send your keyboard to the remote machine (toggle)">⌨ grab: off</button>
   <button id="cmdBtn" title="Send Command (⌘) as Ctrl to the remote machine">⌘→Ctrl: off</button>
+  <button id="clipPullBtn" title="Copy the REMOTE machine's clipboard into yours (CLIPBOARD_REQ)">📋 pull</button>
+  <button id="clipPushBtn" title="Paste YOUR clipboard to the remote machine (CLIPBOARD_SET)">📋 push</button>
   <button id="fsBtn" title="Fullscreen">⛶ full</button>
 </header>
 
@@ -169,6 +171,7 @@ const S = {
   lastAck: null,
   pb: false,   // protobuf framing active (agent answered in binary)
   statsTimer: null, flushTimer: null, retryTimer: null,
+  clipPullPending: false,   // clipboard parity (task #18)
 };
 if (S.cmdAsCtrl) { $('cmdBtn').classList.add('on'); $('cmdBtn').textContent = '⌘→Ctrl: on'; }
 
@@ -771,6 +774,23 @@ function teardownSession() {
 function agentMsg(m) {
   if (m.type === 'screen_meta') S.meta = {w: m.w || 1280, h: m.h || 720};
   else if (m.type === 'input_ack') S.lastAck = m;
+  else if (m.type === 'clipboard') onRemoteClipboard(m.text || '');
+  else if (m.type === 'bye' && m.reason) setMsg('agent says: ' + m.reason);
+}
+
+// clipboard parity (task #18): the agent's CLIPBOARD reply lands here —
+// put it into the LOCAL clipboard while the click's user activation lasts
+function onRemoteClipboard(text) {
+  if (!S.clipPullPending) { setMsg('clipboard: ' + text.slice(0, 120)); return; }
+  S.clipPullPending = false;
+  if (!text) { setMsg('remote clipboard is empty'); return; }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text)
+      .then(() => setMsg('pulled ' + text.length + ' chars from the remote clipboard'))
+      .catch(() => setMsg('clipboard write blocked — showing instead:\n' + text.slice(0, 300)));
+  } else {
+    setMsg('clipboard API unavailable — remote text:\n' + text.slice(0, 300));
+  }
 }
 
 // ── input plane ───────────────────────────────────────────────────────
@@ -1075,6 +1095,28 @@ $('fsBtn').addEventListener('click', () => {
   if (document.fullscreenElement) document.exitFullscreen();
   else if (stage.requestFullscreen) stage.requestFullscreen();
   else if (stage.webkitRequestFullscreen) stage.webkitRequestFullscreen();
+});
+
+// clipboard buttons (task #18): pull = CLIPBOARD_REQ, push = read local +
+// CLIPBOARD_SET. Both need a user gesture for the browser clipboard API —
+// they are buttons, so that's free. Text is capped by the agent (60 kB).
+$('clipPullBtn').addEventListener('click', () => {
+  if (!S.dc || S.dc.readyState !== 'open') return;
+  S.clipPullPending = true;
+  send({type: 'clipboard_req', seq: nextSeq()});
+  setMsg('asking the agent for its clipboard…');
+});
+$('clipPushBtn').addEventListener('click', async () => {
+  if (!S.dc || S.dc.readyState !== 'open') return;
+  try {
+    const t = await navigator.clipboard.readText();
+    if (t) {
+      send({type: 'clipboard_set', seq: nextSeq(), text: t});
+      setMsg('pushed ' + t.length + ' chars to the remote clipboard');
+    } else setMsg('your clipboard is empty');
+  } catch (e) {
+    setMsg('browser blocked the clipboard read — click the page and retry');
+  }
 });
 $('connectBtn').addEventListener('click', connect);
 

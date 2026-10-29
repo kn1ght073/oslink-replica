@@ -32,6 +32,12 @@ echo
 echo "== ROI quality regions (fovea patch plane + e2e) =="
 "$PY" test_roi.py
 echo
+echo "== clipboard parity (ports + routing + wire) =="
+"$PY" test_clipboard.py
+echo
+echo "== reconnect backoff (ladder + server-restart rejoin e2e) =="
+"$PY" test_reconnect.py
+echo
 echo "== end-to-end (server + agent + viewer) =="
 "$PY" test_e2e.py
 echo

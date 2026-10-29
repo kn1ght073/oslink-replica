@@ -48,7 +48,12 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_BITRATE = 1000000  # 1 Mbps — agent's tune_encoder_defaults raises it
 MIN_BITRATE = 500000
-MAX_BITRATE = 3000000
+# NOTE (parity with aiortc's H264Encoder, which has NO ceiling): the old
+# 3 Mbps cap silently starved agents launched with --bitrate 6000 — the
+# encoder clamped to 3M while the same flag gave H.264 the full 6M. Keep a
+# sane ceiling (H.265 never needs more than this at the resolutions the
+# agent serves) but make it far above every documented --bitrate default.
+MAX_BITRATE = 20000000
 
 MAX_FRAME_RATE = 30
 PACKET_MAX = 1300

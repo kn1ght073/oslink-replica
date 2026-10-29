@@ -129,6 +129,23 @@ except ImportError:
     except ImportError:
         RoiStream = None
 
+# Clipboard parity (task #18 polish) — CLIPBOARD_SET / CLIPBOARD_REQ impl.
+# Absent -> the base no-op port (messages are accepted, nothing breaks).
+try:
+    from clip import ClipboardPort, make_port, truncate as clip_truncate
+except ImportError:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    try:
+        from clip import ClipboardPort, make_port, truncate as clip_truncate
+    except ImportError:
+        class ClipboardPort:                          # type: ignore[no-redef]
+            def set_text(self, text): return False
+            def get_text(self): return ""
+
+        def make_port(): return ClipboardPort()
+
+        def clip_truncate(t): return t
+
 # ───────────────────────── input injection ─────────────────────────────
 # Windows VK codes match the LDMessage.KeyEvent mapping (they ARE Windows
 # virtual-key codes in the original protocol too).
@@ -751,7 +768,7 @@ class InputHandler:
     """
 
     def __init__(self, injector: Injector, touch=None, pad_profile="auto",
-                 on_pointer=None):
+                 on_pointer=None, clip: ClipboardPort = None):
         self.inj = injector
         self.touch = touch        # LDPlayer/Android touch injector, if any
         self.last_seq = -1
@@ -761,6 +778,9 @@ class InputHandler:
         # the controller's pointer is — forward it so the agent can crop the
         # high-quality patch around it. Called with normalized (x, y).
         self.on_pointer = on_pointer
+        # Clipboard parity (task #18): the machine-global clipboard port.
+        # The no-op base never raises — a headless box simply "has no text".
+        self.clip = clip if clip is not None else ClipboardPort()
         # gamepad snapshots -> local key events (task #16b); profile is
         # picked by the agent's --pad-profile (auto: android with --ldplayer,
         # desktop otherwise). None only if gamepad.py is missing.
@@ -844,6 +864,21 @@ class InputHandler:
                 self.touch.text(m.get("text", ""))
             else:
                 self.inj.text(m.get("text", ""))
+        elif t == "clipboard_set":
+            # controller pushes ITS clipboard to this machine (task #18)
+            try:
+                self.clip.set_text(clip_truncate(str(m.get("text", ""))))
+            except Exception as e:  # noqa: BLE001
+                log.debug("clipboard_set failed: %s", e)
+        elif t == "clipboard_req":
+            # controller pulls THIS machine's clipboard; reply on the same
+            # channel (broken port -> empty text, never a hang)
+            try:
+                text = clip_truncate(self.clip.get_text())
+            except Exception as e:  # noqa: BLE001
+                log.debug("clipboard_req failed: %s", e)
+                text = ""
+            replies.append({"type": "clipboard", "text": text, "protocol": 1})
         elif t == "pad":
             # gamepad snapshot (task #16b) — XInput bitmap + triggers +
             # thumbs; the mapper diffs and injects transitions only
@@ -951,6 +986,7 @@ class AgentSession:
         self.injector = None        # ONE injector — it is one machine
         self.shared_cap = None      # ONE capture — fans out to all tracks
         self.bitrate = int(getattr(args, "bitrate", 4000)) * 1000
+        self.clip = make_port()    # ONE machine clipboard (task #18)
         # ROI patch plane: one stream, one shared pattern-frame sink
         self._pattern_roi = {}      # test-pattern mode frame stash
         self.roi = None            # RoiStream (lazy — see _start_roi)
@@ -1045,7 +1081,7 @@ class AgentSession:
         v.input_handler = InputHandler(
             self.injector, touch=self.touch,
             pad_profile=getattr(self.args, "pad_profile", "auto") or "auto",
-            on_pointer=self._on_pointer)
+            on_pointer=self._on_pointer, clip=self.clip)
         v.bitrate = self.bitrate
         pc.addTrack(v.track)
 
@@ -1197,6 +1233,14 @@ class AgentSession:
         # a session; a re-offer from the SAME viewer replaces only its own
         # session. Other viewers' streams keep running untouched.
         pid = msg.get("pid") or f"viewer-{len(self.viewers) + 1}"
+        max_v = int(getattr(self.args, "max_viewers", 0) or 0)
+        if max_v and pid not in self.viewers and len(self.viewers) >= max_v:
+            # room full (#16a rest): answer with NO media (video transceivers
+            # inactive) and a polite bye on the control channel — the viewer
+            # sees a clean refusal instead of a timeout. Existing viewers are
+            # never touched.
+            await self._reject_viewer(msg, pid, "agent full")
+            return
         if pid in self.viewers:
             log.info("new offer from %s — replacing that viewer's session", pid)
             await self._drop_viewer(pid)
@@ -1220,6 +1264,67 @@ class AgentSession:
                     "sdp": pc.localDescription.sdp}}))
         print(f"[agent] answered offer from {pid} "
               f"({len(self.viewers)} viewer(s) live) — waiting for media")
+
+    async def _reject_viewer(self, msg, pid, reason):
+        """Room-full path: negotiate, send media nowhere, say why, leave."""
+        from aiortc import RTCConfiguration
+        pc = RTCPeerConnection(configuration=RTCConfiguration(
+            ice_servers_ice(self.args,
+                            remote=getattr(self.args, "ice_servers_remote",
+                                           None))))
+
+        def _reap():
+            asyncio.ensure_future(pc.close())
+
+        @pc.on("datachannel")
+        def on_datachannel(channel):
+            def _say_bye():
+                try:
+                    channel.send(json.dumps(
+                        {"type": "bye", "reason": reason, "protocol": 1}))
+                except Exception:  # noqa: BLE001
+                    pass
+                print(f"[agent] rejected viewer {pid} — {reason} "
+                      f"(--max-viewers {getattr(self.args, 'max_viewers', 0)})")
+                try:
+                    asyncio.get_running_loop().call_later(3.0, _reap)
+                except RuntimeError:      # loop already gone
+                    _reap()
+
+            @channel.on("open")
+            def on_open():
+                _say_bye()
+
+            # aiortc sets readyState="open" BEFORE emitting "datachannel",
+            # so the "open" event may already have fired — say it now if so
+            # (same guard as make_pc's control-channel announce).
+            if channel.readyState == "open":
+                _say_bye()
+
+        @pc.on("connectionstatechange")
+        async def on_state():
+            if pc.connectionState in ("failed", "closed"):
+                await pc.close()
+
+        try:
+            sdp = msg["sdp"]
+            await pc.setRemoteDescription(
+                RTCSessionDescription(sdp["sdp"], sdp["type"]))
+            for t in pc.getTransceivers():      # no media for you
+                if t.kind == "video":
+                    t.direction = "inactive"
+            answer = await pc.createAnswer()
+            await pc.setLocalDescription(answer)
+            await self.ws.send(json.dumps({
+                "op": "sdp", "to": pid,
+                "sdp": {"type": pc.localDescription.type,
+                        "sdp": pc.localDescription.sdp}}))
+        except Exception as e:  # noqa: BLE001
+            log.debug("reject path failed: %s", e)
+            try:
+                await pc.close()
+            except Exception:  # noqa: BLE001
+                pass
 
     async def run(self):
         await self.ws.send(json.dumps({"op": "join", "role": "agent",
@@ -1371,32 +1476,69 @@ def agent_ssl_context(args):
     return ctx
 
 
+def backoff_delays(base: float = 1.0, factor: float = 1.7,
+                    cap: float = 30.0):
+    """Infinite reconnect-delay ladder: base, base*factor, ... capped.
+
+    Pure and deterministic (no jitter HERE) so tests can assert the exact
+    sequence; main_async multiplies each run by a ±20% random spread so a
+    fleet of agents doesn't stampede the server in lockstep. After a
+    connection has been STABLE for a while, the caller resets the ladder."""
+    d = float(base)
+    while True:
+        yield d
+        d = min(d * factor, cap)
+
+
 async def main_async(args, touch=None):
-    # keep trying to reach the signaling server — the agent is often
-    # started before the server is fully up (or the server restarts)
-    ws = None
-    for attempt in range(60):
+    """Agent entry: connect to signaling, serve viewers, and REJOIN forever.
+
+    Task #18 polish (reconnect backoff tuning): the old loop was 60 fixed
+    1-second attempts to REACH the server, and any mid-session WebSocket
+    drop ended the process. Now:
+      * reaching the server: exponential backoff (1s -> 1.7x -> 30s cap,
+        +-20% jitter) with unlimited attempts — the agent is a service;
+      * mid-session loss: close viewers cleanly and rejoin the room on the
+        same backoff ladder (fresh AgentSession per connection; the LDPlayer
+        touch injector SURVIVES reconnects — it owns the ADB connection);
+      * a connection that lasted >= 60 s resets the ladder (the server was
+        healthy, whatever failed was a blip).
+    """
+    import random
+
+    def _jitter(d):
+        return d * random.uniform(0.8, 1.2)
+
+    ladder = backoff_delays()
+    while True:
+        t0 = time.monotonic()
         try:
             ws = await websockets.connect(args.server, max_size=1 << 20,
                                           open_timeout=10,
                                           ssl=agent_ssl_context(args))
-            break
         except (OSError, asyncio.TimeoutError):
-            if attempt == 0:
-                log.info("signaling server not reachable yet — retrying…")
-            if attempt == 59:
-                raise
-            await asyncio.sleep(1)
-    try:
-        await AgentSession(ws, args.room, args.token, args,
-                            touch=touch).run()
-    finally:
-        if touch is not None:
+            delay = _jitter(next(ladder))
+            log.info("signaling server not reachable — retrying in %.1fs",
+                     delay)
+            await asyncio.sleep(delay)
+            continue
+        try:
+            await AgentSession(ws, args.room, args.token, args,
+                               touch=touch).run()
+        except Exception as e:  # noqa: BLE001 — log, rejoin, never die
+            log.warning("agent session ended: %s", e)
+        finally:
             try:
-                touch.close()
+                await ws.close()
             except Exception:  # noqa: BLE001
                 pass
-        await ws.close()
+        # the session ran its course — if it was stable, start the ladder over
+        if time.monotonic() - t0 >= 60.0:
+            ladder = backoff_delays()
+        delay = _jitter(next(ladder))
+        log.info("signaling lost — rejoining room '%s' in %.1fs",
+                 args.room, delay)
+        await asyncio.sleep(delay)
 
 
 if __name__ == "__main__":
@@ -1468,6 +1610,12 @@ if __name__ == "__main__":
     ap.add_argument("--roi-qscale", type=int, default=3,
                     help="ROI patch mjpeg qscale 2 (best) .. 31 (worst), "
                          "default 3 (~ JPEG quality 90)")
+    ap.add_argument("--max-viewers", type=int, default=4,
+                    help="viewer capacity cap (multi-view #16a): beyond "
+                         "this, new offers get an inactive-video answer + "
+                         "a bye on the control channel instead of a "
+                         "timeout (0 = unlimited; each viewer is one "
+                         "encoder, so this also caps CPU)")
     ap.add_argument("--pad-profile", choices=["auto", "android", "desktop"],
                     default="auto",
                     help="gamepad mapping table (task #16b): android = ADB "

@@ -156,3 +156,47 @@ py test_signaling.py
 py test_input.py
 py test_e2e.py
 ```
+
+## 8. Package the agent as a single .exe (optional)
+
+Don't want Python installed on the controlled PC? Build a self-contained
+`agent.exe` (mss + aiortc + PyAV + websockets all bundled, ~60-80 MB):
+
+```bat
+REM from the repo root, on Windows, with Python 3.10+ available
+packaging\build_windows.bat
+```
+
+The script creates a throwaway `.venv-build` (your system Python is
+untouched), installs the dependencies + PyInstaller, and runs
+`packaging\agent.spec`. The result is **`dist\agent.exe`** — copy it
+anywhere and run it exactly like `python agent.py`:
+
+```bat
+agent.exe --server wss://your-server:8443 --room demo --token changeme-dev-token
+agent.exe --server wss://your-server:8443 --room demo --ldplayer
+agent.exe --server wss://your-server:8443 --room demo --codec h265
+```
+
+Notes:
+
+* **Console stays on** — the agent is a service-style tool; its log window
+  *is* the UI (same as the original's console output). Run it from `cmd`,
+  or make a shortcut with your usual flags in Target.
+* **Windows Defender / SmartScreen** may take a few seconds on first run
+  for an unsigned exe (PyInstaller default) — that's the usual
+  unsigned-binary dance, click "More info → Run anyway" if prompted.
+* **No ViGEmBus needed.** The *original* OSLink agent installs the
+  ViGEmBus kernel driver and creates a virtual Xbox controller so the
+  machine sees real gamepad hardware. This replica deliberately does not:
+  gamepads map to **keyboard events** (desktop profile) or **ADB
+  `KEYCODE_BUTTON_*` events inside the LDPlayer guest** (android profile).
+  No kernel drivers, no code-signing issues. True virtual-gamepad
+  passthrough (vXbox/ViGEmBus) is documented in
+  `docs/OSLINK_WINDOWS_ANALYSIS.md` but intentionally not shipped.
+* **The exe is a snapshot** — after `git pull`, rebuild it to pick up
+  agent changes (`packaging\build_windows.bat` again; delete
+  `.venv-build\` first if dependency versions shifted).
+* Firewall: the exe calls out (WebSocket to the signaling server) and
+  receives WebRTC media — same rules as running `agent.py` directly.
+

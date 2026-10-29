@@ -305,5 +305,87 @@ async def e2e():
 print("\n== multi-view e2e: two simultaneous viewers ==")
 asyncio.run(e2e())
 
+
+# ── 3. e2e: --max-viewers caps the room politely ────────────────────────
+
+async def e2e_maxviewers():
+    global aiohttp
+    import aiohttp
+
+    server = subprocess.Popen(
+        [PY, "-u", str(ROOT / "server" / "signaling_server.py"), str(PORT),
+         "--host", "127.0.0.1"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    ag = subprocess.Popen(
+        [PY, "-u", str(AGENT), "--server", f"ws://127.0.0.1:{PORT}",
+         "--room", "cap", "--token", "changeme-dev-token",
+         "--test-pattern", "--fps", "10", "--stun", "none",
+         "--max-viewers", "1"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    try:
+        async with aiohttp.ClientSession() as session:
+            assert await wait_health(session), "server did not come up"
+
+            # viewer A: takes the single slot and streams
+            wsA, pcA, dcA, fA, mA, kA, pidA = await be_viewer(session, "cap")
+            t0 = time.time()
+            while len(fA) < 5 and time.time() - t0 < 20:
+                await asyncio.sleep(0.2)
+            check("maxview: viewer A streams (holds the only slot)",
+                  len(fA) >= 5, f"{len(fA)}")
+
+            # viewer B: over capacity — answer with inactive video + a bye
+            wsB, pcB, dcB, fB, mB, kB, pidB = await be_viewer(session, "cap")
+            byes = []
+
+            @dcB.on("message")
+            def on_bye(raw):
+                m = json.loads(raw if isinstance(raw, str) else raw.decode())
+                if m.get("type") == "bye":
+                    byes.append(m)
+
+            t0 = time.time()
+            while dcB.readyState != "open" and time.time() - t0 < 10:
+                await asyncio.sleep(0.2)
+            check("maxview: rejected viewer's datachannel still opens",
+                  dcB.readyState == "open")
+            t0 = time.time()
+            while not byes and time.time() - t0 < 10:
+                await asyncio.sleep(0.2)
+            check("maxview: rejected viewer receives a polite bye",
+                  bool(byes) and byes[0].get("reason") == "agent full",
+                  str(byes[:1]))
+
+            await asyncio.sleep(2.5)
+            check("maxview: rejected viewer gets NO video frames",
+                  not fB, f"{len(fB)}")
+            nA = len(fA)
+            await asyncio.sleep(2.0)
+            check("maxview: viewer A unaffected by the rejection",
+                  len(fA) > nA + 3, f"{nA} -> {len(fA)}")
+
+            await pcA.close()
+            await wsA.close()
+            await pcB.close()
+            await wsB.close()
+    finally:
+        ag.terminate()
+        server.terminate()
+        try:
+            ag.wait(timeout=5)
+            server.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            ag.kill()
+            server.kill()
+        alog = ag.stdout.read() if ag.stdout else ""
+        if alog.strip():
+            print("---- agent log tail ----")
+            print("\n".join(alog.splitlines()[-10:]))
+
+
+print("\n== multi-view e2e: --max-viewers polite rejection ==")
+asyncio.run(e2e_maxviewers())
+
 print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
 sys.exit(0 if not FAIL else 1)

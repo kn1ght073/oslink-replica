@@ -199,10 +199,10 @@ Controls on the phone:
 
 ## 4. The test checklist — operations on all 3 devices
 
-Stages A–F cover the core; G adds multi-view rooms (#16a) and H adds the
-gamepad (#16b). Do them in order where possible — each builds on the
-previous. Expected results are in *italics*. Tick them off as you go —
-this doubles as your soak-test report.
+Stages A–F cover the core; G adds multi-view rooms (#16a), H adds the
+gamepad (#16b), and I adds the ROI quality plane (#16c). Do them in order
+where possible — each builds on the previous. Expected results are in
+*italics*. Tick them off as you go — this doubles as your soak-test report.
 
 ### Stage A — pipeline smoke (Windows only, 2 min)
 
@@ -331,6 +331,31 @@ passthrough): `input keyevent` has no analog axis, and SendInput has no
 gamepad HID injection — both are documented limitations, same as the
 original's keyboard-mapping feature in LDPlayer's own keymap tool.
 
+### Stage I — ROI quality regions (task #16c, 5 min)
+
+The "fovea patch plane": the agent crops the region under the pointer at
+**native capture resolution** and sends it as JPEG patches on a dedicated
+unordered datachannel; the browser composites them over the video for
+~400 ms. The base video stream is untouched — this is pure upside on weak
+links (`--max-width`-downscaled or low-bitrate streams benefit most, since
+that's where the pointer region would otherwise be the blurriest). Zero
+traffic when the pointer is idle (patches stop 2 s after the last move).
+
+| # | Operation | Expected |
+|---|---|---|
+| I1 | Connect from the Mac, move the pointer slowly across small text (a file name, a menu) at a low bitrate (`--bitrate 1500` or `?bw=1500`) | *A sharp rectangle hugs the cursor — text inside it is crisper than the surrounding video; the rectangle follows the pointer* |
+| I2 | Stop moving the pointer for ~2–3 s | *The sharp patch fades out (400 ms TTL); with the pointer parked the agent console shows no roi activity — silence when idle* |
+| I3 | Whip the pointer across the screen fast | *Patches may lag behind then converge while you dwell — rate-capped at 12/s; no stutter on the video itself and typing stays responsive (the ordered input channel is never blocked by patch bytes)* |
+| I4 | Two viewers (Stage G setup): each moves its own pointer | *Each viewer sees a fovea patch under ITS pointer — one RoiStream fans out to every viewer's roi channel* |
+| I5 | Reload the page with `?roi=0` | *No overlay at all; video and control work exactly as before (opt-out works)* |
+| I6 | Run the agent with `--no-roi` | *No roi datachannel is created; everything else identical (server-side kill switch)* |
+
+*Notes:* patch size/quality are `--roi-size 320 --roi-qscale 3` by default
+(~JPEG q90); the plane is codec-agnostic — it works identically over H.264
+and H.265 (Stage H aside: gamepad frames and fovea patches share no state).
+In LDPlayer mode the patch follows the in-guest pointer position exactly,
+since normalized coords map 1:1 there.
+
 ### Quality knobs to experiment with (any stage)
 
 * Agent side: `--fps 60 --bitrate 6000` (smooth), or `--max-width 1280
@@ -367,6 +392,8 @@ Odd: text bar dropped the first character once after reconnect
 Stage D: both controllers stayed live; server restart took ~40 s to rejoin
 Stage E: mini_turn 42/42 green; phone pill still host/srflx on LAN
 Stage G: Mac+phone simultaneous; G4 phone-left did not disturb Mac video
+Stage H: pad:1 tag; H2 single space; H7 unplug released everything
+Stage I: fovea follows pointer at bw=1500; idle silence after ~2 s
 ```
 
 Failures + the exact stage/item number are gold — paste them back and they

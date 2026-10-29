@@ -14,6 +14,8 @@ package com.replica.remotecontroller
 
 import android.os.Bundle
 import android.view.Gravity
+import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -345,6 +347,112 @@ class MainActivity : AppCompatActivity() {
 
     private fun wsSignal(json: JSONObject) {
         ws?.send(json.toString())
+    }
+
+    // ── gamepad parity (task #16b, minimal JSON-plane path) ─────────────
+    // A Bluetooth/USB pad connected to the phone surfaces as Android input
+    // events; we translate them to the SAME XInput snapshot the web
+    // controller sends ({"type":"pad"}) so the agent's GamepadMapper needs
+    // zero changes. Sticks: AXIS_X/Y (left) and AXIS_Z/RZ (right), Android's
+    // "up is negative" matches the browser convention, so the same -Y
+    // negation applies. Triggers: LTRIGGER/RTRIGGER or GAS/BRAKE, whichever
+    // the pad reports. Snapshots are quantized (sticks 1/32, triggers 16
+    // steps) and sent ONLY on state change — an idle pad costs nothing.
+
+    private var padBits = 0
+    private var padLt = 0
+    private var padRt = 0
+    private var padAxes = FloatArray(4)      // lx, ly, rx, ry (-1..1)
+    private var padDevice = 0
+    private var padKey = ""
+
+    private fun padBit(keyCode: Int): Int = when (keyCode) {
+        KeyEvent.KEYCODE_BUTTON_A -> 0x1000
+        KeyEvent.KEYCODE_BUTTON_B -> 0x2000
+        KeyEvent.KEYCODE_BUTTON_X -> 0x4000
+        KeyEvent.KEYCODE_BUTTON_Y -> 0x8000
+        KeyEvent.KEYCODE_BUTTON_L1 -> 0x0100
+        KeyEvent.KEYCODE_BUTTON_R1 -> 0x0200
+        KeyEvent.KEYCODE_BUTTON_SELECT -> 0x0020
+        KeyEvent.KEYCODE_BUTTON_START -> 0x0010
+        KeyEvent.KEYCODE_BUTTON_THUMBL -> 0x0040
+        KeyEvent.KEYCODE_BUTTON_THUMBR -> 0x0080
+        KeyEvent.KEYCODE_DPAD_UP -> 0x0001
+        KeyEvent.KEYCODE_DPAD_DOWN -> 0x0002
+        KeyEvent.KEYCODE_DPAD_LEFT -> 0x0004
+        KeyEvent.KEYCODE_DPAD_RIGHT -> 0x0008
+        else -> 0
+    }
+
+    override fun dispatchKeyEvent(ev: KeyEvent): Boolean {
+        val bit = padBit(ev.keyCode)
+        val fromPad = (ev.source and InputDevice.SOURCE_GAMEPAD) != 0 ||
+                      (ev.source and InputDevice.SOURCE_JOYSTICK) != 0
+        // only consume real gamepad buttons — never touchscreen UI keys
+        if (bit == 0 || !fromPad) return super.dispatchKeyEvent(ev)
+        padDevice = ev.deviceId
+        padBits = if (ev.action == KeyEvent.ACTION_DOWN) padBits or bit
+                  else padBits and bit.inv()
+        padEmit()
+        return true
+    }
+
+    override fun onGenericMotionEvent(ev: MotionEvent): Boolean {
+        if (ev.source and InputDevice.SOURCE_JOYSTICK == 0 &&
+            ev.source and InputDevice.SOURCE_GAMEPAD == 0) {
+            return super.onGenericMotionEvent(ev)
+        }
+        padDevice = ev.deviceId
+
+        fun ax(axis: Int): Float = try {
+            ev.getAxisValue(axis)
+        } catch (e: Exception) { 0f }
+
+        // left stick X/Y, right stick Z/RZ (Android: up is negative)
+        padAxes[0] = ax(MotionEvent.AXIS_X)
+        padAxes[1] = ax(MotionEvent.AXIS_Y)
+        padAxes[2] = ax(MotionEvent.AXIS_Z)
+        padAxes[3] = ax(MotionEvent.AXIS_RZ)
+        // triggers: LTRIGGER/RTRIGGER or GAS/BRAKE, whichever the pad has
+        val lt = maxOf(ax(MotionEvent.AXIS_LTRIGGER), ax(MotionEvent.AXIS_BRAKE))
+        val rt = maxOf(ax(MotionEvent.AXIS_RTRIGGER), ax(MotionEvent.AXIS_GAS))
+        padLt = ((lt.coerceIn(0f, 1f) * 255f).toInt() / 16) * 16     // 16 steps
+        padRt = ((rt.coerceIn(0f, 1f) * 255f).toInt() / 16) * 16
+        padEmit()
+        return true
+    }
+
+    /** quantize + send on state change (device 0 semantics like the web) */
+    private fun padEmit() {
+        fun q(v: Float): Int =                     // 1/32 stick steps
+            (v.coerceIn(-1f, 1f) * 32f).toInt().let { Math.round(it / 32f * 32767f) }
+        val lx = q(padAxes[0]); val ly = q(-padAxes[1])   // XInput Y is up+
+        val rx = q(padAxes[2]); val ry = q(-padAxes[3])
+        val key = "$padBits,$padLt,$padRt,$lx,$ly,$rx,$ry,$padDevice"
+        if (key == padKey) return                    // idle pad = zero traffic
+        padKey = key
+        sendControl(JSONObject().apply {
+            put("type", "pad"); put("seq", seq.incrementAndGet())
+            put("buttons", padBits); put("lt", padLt); put("rt", padRt)
+            put("lx", lx); put("ly", ly); put("rx", rx); put("ry", ry)
+            put("device", padDevice)
+        })
+    }
+
+    /** release everything the pad held (activity paused / pad gone) */
+    private fun padRelease() {
+        padBits = 0; padLt = 0; padRt = 0; padAxes.fill(0f); padKey = ""
+        sendControl(JSONObject().apply {
+            put("type", "pad"); put("seq", seq.incrementAndGet())
+            put("buttons", 0); put("lt", 0); put("rt", 0)
+            put("lx", 0); put("ly", 0); put("rx", 0); put("ry", 0)
+            put("device", padDevice)
+        })
+    }
+
+    override fun onPause() {
+        super.onPause()
+        padRelease()   // a backgrounded phone must not leave pad keys stuck
     }
 
     override fun onDestroy() {
