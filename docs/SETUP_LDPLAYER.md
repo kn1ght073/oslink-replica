@@ -85,6 +85,7 @@ back to the old **window crop** (occlusion-sensitive) instead of dying;
 | `--window LDPlayer` | crop to any window whose *title contains* this string (any app, not just LDPlayer) |
 | `--input adb-evdev` | the accurate multi-touch path (default with `--ldplayer`) |
 | `--input adb` | universal fallback: `input tap` / `input swipe` (single pointer, ~100 ms/event) |
+| `--input win32` | ADB-free plane: PostMessage mouse/key events at the LDPlayer window (occlusion-immune, no ADB debugging needed; single pointer, window must not be minimized) |
 | `--adb 127.0.0.1:5557` | override the adb endpoint (e.g. a second LDPlayer instance) |
 | `--guest-size 1600x900` | override the guest resolution (default: read from `wm size`) |
 | `--adb-bin path\to\adb.exe` | use a specific adb (default: PATH, then LDPlayer's) |
@@ -111,17 +112,20 @@ knobs:
 
 It's worth understanding why some modes need ADB and others don't:
 
-1. **Host-level (no ADB)** — the agent injects with Windows `SendInput`,
-   moving the real mouse cursor over the emulator window; LDPlayer itself
-   translates host mouse events into guest touches (exactly like using
-   the PC mouse on the emulator). This is what plain desktop mode does —
-   and, since the fallback fix, what `--ldplayer` degrades to when ADB
-   debugging is disabled: the agent stays up, video is the window crop,
-   and clicks are remapped into the window's screen rect (the window
-   must stay visible; cover it and clicks land on the covering app —
-   that is inherent to host-level injection, and it is why guest mode
-   wants ADB). Limitation: one pointer, host cursor must sit over the
-   window.
+1. **Host-level (no ADB)** — two rungs, both requiring nothing but the
+   window to exist:
+   * `--input win32` (the default degrade when `--ldplayer` finds ADB
+     off): mouse/key messages are POSTED directly to the LDPlayer window
+     handle — they go to the window, not to the screen position, so other
+     programs may fully cover it. Single pointer, and a MINIMIZED window
+     stops rendering (restore it; covering is fine).
+   * classic `SendInput` (last resort, e.g. when the window can't be
+     found): moves the real cursor — clicks land on whatever is on top.
+   This is the replica's answer to "the original doesn't need ADB
+   debugging": for the real-phone product the controlling app runs
+   INSIDE the guest (MediaProjection + AccessibilityService); for the
+   LDPlayer profile the original embeds its own ADB stack — we offer
+   PostMessage instead, no driver installs.
 2. **Guest-level (ADB)** — `--ldplayer` injects *inside* Android via
    adb: raw `sendevent` evdev batches (true multi-touch, 60 Hz-capable)
    or the universal `input tap/swipe` fallback, and streams the video
@@ -136,6 +140,11 @@ See `docs/OSLINK_WINDOWS_ANALYSIS.md` for the full map.
 
 ## Troubleshooting
 
+* **"degrading to win32 window-message input"** — `--ldplayer` found
+  ADB debugging OFF and switched to the PostMessage plane: occlusion-
+  immune input, single pointer, window must not be minimized. Enable ADB
+  debugging (LDPlayer settings → Other settings) for guest-side video
+  + multi-touch.
 * **"guest video unavailable … falling back to window capture"** — the
   `adb screenrecord` stream could not start on this guest. The agent
   keeps working via the window crop (occlusion-sensitive). The reason is
