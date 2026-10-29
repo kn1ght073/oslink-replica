@@ -340,6 +340,10 @@ py tools/mini_turn.py --port 3478 --static-auth-secret abc123secret
 :: quality / tuning on the agent
 py agent.py ... --ldplayer --fps 60 --bitrate 6000     :: smoother
 py agent.py ... --ldplayer --fps 15 --max-width 1280 --bitrate 1500   :: weak PC/link
+py agent.py ... --codec h265                           :: HEVC when the controller
+                                                       :: offers it (Chrome 136+/Safari
+                                                       :: on HEVC hardware); auto-falls
+                                                       :: back to H.264 otherwise
 
 :: controller URL (Mac / phone / PC browser)
 http://<pc-ip>:8443/?room=demo            :: default quality

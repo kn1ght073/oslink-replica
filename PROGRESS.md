@@ -71,14 +71,16 @@ input over an ordered datachannel. Full architecture:
 | 14 | **Binary control channel (protobuf)** — `controlled/rcpb.py`: dependency-free proto3 codec for `proto/remotecontrol.proto` (rc.Msg envelope, oneof body, proto3 default-omission with ONE exception: Key.down is always on the wire because the JSON plane defaults it true — omitted false would turn key releases into presses); negotiation: JSON hello carries `"pb":true` → agent flips to binary (old agents/controllers silently stay JSON; both sides accept both formats per message); agent datachannel now dispatches string=JSON / binary=rc.Msg and replies in kind; `web/index.html` ships a byte-identical JS codec (touch frame 167 B JSON → 48 B pb); `tests/test_proto.py` (71 checks): varints, all-type roundtrips, default-fill semantics, packed+unpacked repeated, unknown field/type skip, malformed→None, golden hand-derived frames, InputHandler on pb dicts (key-up regression!), loss detection, **node-verified byte-identical Python↔JS interop**; .proto extended (Pointer.button enum, Hello quality hints mw/fpsHint/bwBps) | this commit | suite went 155 → 226 |
 | 15d | **Docs: ELI10 explainer** — `docs/ELI10_HOW_IT_WORKS.md`: how LDPlayer's screen gets captured (framebuffer/scrcpy-inside-the-guest vs window-crop), squished (H.264), carried (signaling/STUN/TURN vs ZEGO), and how taps travel back (normalized coords, protobuf, evdev injection) — everything explained to a 10-year-old, with a kid-words→grown-up-words table | this commit | answers the user's "how does it capture LDPlayer" question |
 | 15e | **Docs: 3-device test guide** — `docs/TESTING_GUIDE_3_DEVICES.md` (canonical; earlier draft `TESTPLAN_3DEVICES.md` merged into it and removed this commit): complete Windows (server+agent+LDPlayer) → Mac → phone setup walkthrough + staged test checklist A–F (smoke, desktop mode, LDPlayer mode, handover/robustness, mini-TURN soak = task S1, beyond-LAN) + results template + known-limitations table + command reference | this commit | the playbook for the user's local test run |
+| 15 | **H.265 option** — `controlled/h265.py`: aiortc has no native HEVC, so the module registers `video/H265` (+rtx) into `aiortc.codecs.CODECS["video"]` (next free dynamic PT; aiortc's `is_codec_compatible` matches HEVC by name+clockrate so browser fmtp variants all negotiate), patches the encoder/decoder/depayload dispatchers in `aiortc.codecs` + `rtcrtpsender`/`rtcrtpreceiver`; `H265Encoder` = PyAV libx265 (ultrafast+zerolatency, even-dim crop guard, same target_bitrate/force_keyframe contract as H264Encoder, x265 banner silenced via `x265-params log-level=error`); RFC 7798 packetization (single NAL + FU type-49, AP parse-only) + matching depayload/hevc decoder; `prefer_h265(pc)` reorders the negotiated codec list so the answer+sender pick HEVC when the controller offered it; agent `--codec h264|h265` (fallback + startup banner, tune_encoder_defaults reaches both modules); `test_video.py` +25 checks incl. **real aiortc↔aiortc HEVC negotiation e2e** (offer→prefer→answer first-codec-H265→libx265 encode→FU→depayload→hevc decode, 30 frames) | this commit | suite went 226 → 251 |
 
 ### 🔲 Next up (in priority order)
 
 | # | Task | Where | Status |
 |---|------|-------|--------|
 | 14 | **Binary control channel** — implement `proto/remotecontrol.proto` (protobuf framing on the datachannel, keep JSON as v1 fallback) | `controlled/agent.py`, `web/index.html` | **done ✅** |
-| 15 | **H.265 option** — `--codec h265` where aiortc/av support it (bandwidth on constrained links) | `agent.py` | not started |
-| 16 | Nice-to-haves from the audit: ROI quality regions, gamepad mapping, multi-view rooms | — | backlog |
+| 15 | **H.265 option** — `--codec h265` where aiortc/av support it (bandwidth on constrained links) | `agent.py`, `controlled/h265.py` | **done ✅** |
+| 16a | **Multi-view rooms** — agent serves N controllers simultaneously (replaces the one-session design; the known limitation in TESTING_GUIDE §7) | `agent.py`, `server/` | next up |
+| 16 | Nice-to-haves from the audit: ROI quality regions, gamepad mapping | — | backlog |
 
 ### ⏸ Paused — waiting on user
 
@@ -97,12 +99,14 @@ input over an ordered datachannel. Full architecture:
 
 ## 3. Verification status
 
-- **226 automated checks** (`cd tests && ./run_all.sh`) — all green on the
+- **251 automated checks** (`cd tests && ./run_all.sh`) — all green on the
   current HEAD in the dev sandbox (Python 3.11+, aiortc 1.15, aioice 0.10,
   aiohttp 3.13).  Note: the interim wip commit `b674910` had captured a
   half-finished edit to the proto interop check (Python side tried to
-  JSON-parse the JS harness's `"ok"` line) — fixed this commit; suite
-  re-verified 226/226 after the sandbox reset + dependency reinstall.  `test_e2e.py` does a real WebRTC handshake; `test_tls.py`
+  JSON-parse the JS harness's `"ok"` line) — fixed in `39735e7`; suite
+  re-verified after the sandbox reset + dependency reinstall, then grew
+  226 → 251 with the H.265 section (25 new checks incl. a real HEVC
+  negotiation e2e).  `test_e2e.py` does a real WebRTC handshake; `test_tls.py`
   runs the same stack over https/wss with a pinned self-signed cert;
   `test_turn.py` verifies coturn REST credentials + the client merge rules;
   `test_mini_turn.py` runs the **real relay data plane** (RFC 5766

@@ -83,6 +83,23 @@ except ImportError:
     except ImportError:
         rcpb = None
 
+# H.265 option (task #15) — registered lazily in main() when --codec h265.
+# Import the module itself here so handle_offer can always call prefer_h265;
+# it only mutates aiortc's registries when install() ran.
+try:
+    import h265
+    from h265 import prefer_h265
+except ImportError:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    try:
+        import h265
+        from h265 import prefer_h265
+    except ImportError:   # h265.py missing — the flag will fall back
+        h265 = None
+
+        def prefer_h265(pc):  # type: ignore[misc]
+            return False
+
 # ───────────────────────── input injection ─────────────────────────────
 # Windows VK codes match the LDMessage.KeyEvent mapping (they ARE Windows
 # virtual-key codes in the original protocol too).
@@ -771,7 +788,8 @@ def tune_encoder_defaults(bitrate_bps: int, fps: int):
     timebase, and its only adaptive path is REMB — which Chrome stopped
     sending (it now uses transport-cc, which aiortc ignores). Raise the
     module defaults BEFORE any encoder exists; apply_sender_bitrate() then
-    lands the exact value on the negotiated sender."""
+    lands the exact value on the negotiated sender. Same treatment for the
+    optional H.265 encoder (controlled/h265.py)."""
     try:
         import aiortc.codecs.h264 as _h264
         _h264.DEFAULT_BITRATE = int(bitrate_bps)
@@ -779,6 +797,15 @@ def tune_encoder_defaults(bitrate_bps: int, fps: int):
             _h264.MAX_FRAME_RATE = int(fps)
     except Exception as e:  # noqa: BLE001
         log.debug("encoder default tuning skipped: %s", e)
+    try:
+        import h265 as _h265
+        _h265.DEFAULT_BITRATE = int(bitrate_bps)
+        if fps and int(fps) > 30:
+            _h265.MAX_FRAME_RATE = int(fps)
+    except ImportError:
+        pass
+    except Exception as e:  # noqa: BLE001
+        log.debug("h265 default tuning skipped: %s", e)
 
 
 def apply_sender_bitrate(pc, bitrate_bps: int):
@@ -957,6 +984,11 @@ class AgentSession:
         sdp = msg["sdp"]
         await pc.setRemoteDescription(
             RTCSessionDescription(sdp["sdp"], sdp["type"]))
+        if getattr(self.args, "codec", "h264") == "h265":
+            if prefer_h265(pc):
+                log.info("H.265 offered by controller — answering with HEVC")
+            else:
+                log.info("controller did not offer H.265 — using H.264")
         answer = await pc.createAnswer()
         await pc.setLocalDescription(answer)
         apply_sender_bitrate(pc, self.bitrate)   # 1 Mbps default is too low
@@ -1195,11 +1227,25 @@ if __name__ == "__main__":
                          "(self-signed: pass the server's cert.pem)")
     ap.add_argument("--tls-insecure", action="store_true",
                     help="skip TLS verification for wss:// (dev only!)")
+    ap.add_argument("--codec", choices=["h264", "h265"], default="h264",
+                    help="video codec; h265 is used only when the controller "
+                         "offers it and libx265 is available (Chrome 136+/Safari "
+                         "on HEVC-capable hardware) — otherwise H.264")
     ap.add_argument("--test-pattern", action="store_true",
                     help="synthetic video source (no screen/permissions needed)")
     args = ap.parse_args()
     args.stun = [u for u in (args.stun or ["stun:stun.l.google.com:19302"])
                  if u != "none"]
+
+    want_h265 = args.codec == "h265"
+    if want_h265:
+        import h265
+        if h265.install():
+            print("[agent] codec: H.265 preferred (falls back to H.264 when "
+                  "the controller does not offer it)")
+        else:
+            print("[agent] codec: libx265 unavailable — staying on H.264")
+            args.codec = "h264"
 
     touch = None
     if args.ldplayer:

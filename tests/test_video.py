@@ -147,6 +147,153 @@ for i in range(N):
 dt = (time.perf_counter() - t0) / N
 check(f"720p bgra encode floor 30fps (measured {1/dt:.0f} fps)", 1 / dt >= 30)
 
+# ── 9. H.265 (task #15): registration, RFC 7798 packetization, e2e ──────
+# Load h265 under the same module name agent.py uses so both share one
+# module object (matters for tune_encoder_defaults).
+sys.path.insert(0, str(Path(__file__).parent.parent / "controlled"))
+import h265 as h265mod
+
+if h265mod.available():
+    check("libx265 encoder present", True)
+    check("h265.install() succeeds", h265mod.install() is True)
+    check("install() is idempotent", h265mod.install() is True)
+
+    from aiortc import RTCRtpSender, RTCSessionDescription
+    from aiortc.codecs import get_capabilities, get_encoder as _ge
+    caps = get_capabilities("video").codecs
+    h265_caps = [c for c in caps if c.mimeType == "video/H265"]
+    check("video/H265 in capabilities", len(h265_caps) == 1)
+    video_params = RTCRtpSender.getCapabilities("video").codecs
+    check("video/H265 also in sender capabilities",
+          any(c.mimeType == "video/H265" for c in video_params))
+    enc265 = _ge(type("C", (), {"name": "H265"})())
+    check("get_encoder dispatches video/H265 -> H265Encoder",
+          type(enc265).__name__ == "H265Encoder")
+
+    # RFC 7798: big NAL -> Fragmentation Units; depayload reassembles
+    import os as _os
+    big_nal = bytes([0x02, 0x01]) + _os.urandom(5000)   # TRAIL_R, 2-byte hdr
+    pkgs = h265mod.packetize(iter([big_nal]))
+    check("oversized NAL fragmented into multiple RTP payloads",
+          len(pkgs) > 1, f"n={len(pkgs)}")
+    ok49 = all(((p[0] >> 1) & 0x3F) == 49 for p in pkgs)
+    check("every FU payload carries PayloadHdr type 49", ok49)
+    check("first FU has S flag, last has E flag",
+          bool(pkgs[0][2] & 0x80) and bool(pkgs[-1][2] & 0x40))
+    reassembled = b"".join(h265mod.depayload(p) for p in pkgs)
+    check("FU roundtrip reassembles the original Annex-B NAL",
+          reassembled == b"\x00\x00\x00\x01" + big_nal)
+
+    small_nal = bytes([0x02, 0x01, 0xAA, 0xBB])
+    check("small NAL sent as a single NAL unit packet (no AP)",
+          h265mod.packetize(iter([small_nal])) == [small_nal])
+
+    # AP depayload: two small NALs aggregated
+    n1, n2 = bytes([0x02, 0x01, 0x11]), bytes([0x02, 0x01, 0x22, 0x33])
+    ap = bytes([0x60, 0x01])                      # PayloadHdr, type 48
+    ap += len(n1).to_bytes(2, "big") + n1 + len(n2).to_bytes(2, "big") + n2
+    check("AP depayload yields both NALs with start codes",
+          h265mod.depayload(ap) ==
+          b"\x00\x00\x00\x01" + n1 + b"\x00\x00\x00\x01" + n2)
+
+    for bad in (b"", b"\x49",          # too short
+                b"\x62\x01",           # FU (type 49) missing its FU header
+                b"\x56\x01"):          # single NAL with type 43 (> 40)
+        try:
+            h265mod.depayload(bad)
+            check(f"malformed payload rejected: {bad.hex() or 'empty'}", False)
+        except ValueError:
+            check(f"malformed payload rejected: {bad.hex() or 'empty'}", True)
+
+    # odd-size safety: H265Encoder crops to even instead of raising
+    enc_odd = h265mod.H265Encoder()
+    vf = VideoFrame.from_ndarray((np.random.rand(61, 101, 4) * 255)
+                                 .astype(np.uint8), format="bgra")
+    vf.pts, vf.time_base = 0, Fraction(1, 90000)
+    try:
+        pkgs_odd, _ = enc_odd.encode(vf, force_keyframe=True)
+        check("odd-dimension frame encoded (cropped, not crashed)",
+              len(pkgs_odd) > 0)
+    except Exception as e:  # noqa: BLE001
+        check("odd-dimension frame encoded (cropped, not crashed)", False, repr(e))
+
+    # agent.tune_encoder_defaults reaches the h265 module too
+    agent.tune_encoder_defaults(2_500_000, 60)
+    check("tune_encoder_defaults patches h265 DEFAULT_BITRATE",
+          h265mod.DEFAULT_BITRATE == 2_500_000)
+    check("tune_encoder_defaults raises h265 MAX_FRAME_RATE for 60fps",
+          h265mod.MAX_FRAME_RATE == 60)
+
+    # 720p x265 encode floor (ultrafast+zerolatency; noise = worst case;
+    # x265 is ~2-3x slower than x264, so the floor is lower than check 8)
+    enc_floor = h265mod.H265Encoder()
+    arr720 = (np.random.rand(720, 1280, 4) * 255).astype(np.uint8)
+    t0 = time.perf_counter()
+    N265 = 15
+    for i in range(N265):
+        vf = VideoFrame.from_ndarray(arr720, format="bgra")
+        vf.pts, vf.time_base = i * 3000, Fraction(1, 90000)
+        enc_floor.encode(vf, force_keyframe=(i == 0))
+    dt265 = (time.perf_counter() - t0) / N265
+    check(f"720p x265 encode floor 15fps (measured {1/dt265:.0f} fps)",
+          1 / dt265 >= 15)
+
+    # full aiortc<->aiortc negotiation: receiver offers recvonly, agent-side
+    # PC answers with prefer_h265() -> HEVC flows and decodes end to end
+    from aiortc import RTCPeerConnection
+
+    class FakeCap2(FakeCap):
+        pass
+
+    async def h265_e2e():
+        rx = RTCPeerConnection()
+        rx.addTransceiver("video", direction="recvonly")
+        offer = await rx.createOffer()
+        await rx.setLocalDescription(offer)
+        check("offer (post-install) advertises video/H265",
+              "H265/90000" in rx.localDescription.sdp)
+
+        tx = RTCPeerConnection()
+        track = agent.ScreenTrack(fps=30, max_width=0)
+        tx.addTrack(track)
+        await tx.setRemoteDescription(RTCSessionDescription(
+            rx.localDescription.sdp, "offer"))
+        used = h265mod.prefer_h265(tx)
+        answer = await tx.createAnswer()
+        await tx.setLocalDescription(answer)
+        await rx.setRemoteDescription(RTCSessionDescription(
+            tx.localDescription.sdp, "answer"))
+
+        first_rtpmap = next(l for l in tx.localDescription.sdp.splitlines()
+                            if l.startswith("a=rtpmap"))
+        check("answer lists H265 as the first video codec",
+              used and "H265" in first_rtpmap, first_rtpmap)
+        check("prefer_h265 reports a usable HEVC match", bool(used))
+
+        track.cap = FakeCap2()
+        got = []
+        rxtrack = rx.getReceivers()[0].track
+        t_end = time.monotonic() + 4
+        while time.monotonic() < t_end and len(got) < 30:
+            try:
+                got.append(await asyncio.wait_for(rxtrack.recv(), 2))
+            except Exception:  # noqa: BLE001
+                break
+        send_enc = getattr(tx.getTransceivers()[0].sender,
+                           "_RTCRtpSender__encoder", None)
+        check("sender encoder is H265Encoder after negotiation",
+              type(send_enc).__name__ == "H265Encoder",
+              type(send_enc).__name__)
+        check(f"HEVC frames decoded end to end (got {len(got)})",
+              len(got) >= 10)
+        track.cap.stop()
+        await tx.close()
+        await rx.close()
+
+    asyncio.run(h265_e2e())
+else:
+    print("  SKIP h265 section — libx265 not available in this env")
+
 print()
 print(f"video: {len(PASS)} passed, {len(FAIL)} failed")
 sys.exit(1 if FAIL else 0)
