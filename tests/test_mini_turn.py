@@ -219,6 +219,12 @@ async def main():
             check("stale nonce -> 438", error_code(resp) == 438)
             fresh = resp.attributes.get("NONCE")
             check("438 carries a fresh NONCE", bool(fresh) and fresh != b"stale-nonce")
+
+            # unknown user (classic credential mode) -> 401
+            resp, _, _ = await c.request(
+                c.allocate_req(username="nobody", nonce=fresh),
+                key=mt.integrity_key("nobody", REALM, "whatever"))
+            check("unknown user -> 401", error_code(resp) == 401)
             key = mt.integrity_key(USER, REALM, PASSWD)
             resp, raw, _ = await c.request(
                 c.allocate_req(username=USER, nonce=fresh), key=key)
@@ -363,6 +369,22 @@ async def main():
                        {"CHANNEL-NUMBER": 0x3000, "XOR-PEER-ADDRESS": peer}),
                 key=key)
             check("channel-bind 0x3000 -> 400", error_code(resp) == 400)
+
+            # RFC 5766 §11.2: rebinding a channel to a DIFFERENT peer -> 400
+            other = ("127.0.0.1", ECHO_PORT + 1)
+            resp, _, _ = await c.request(
+                authed(stun.Method.CHANNEL_BIND,
+                       {"CHANNEL-NUMBER": 0x4000, "XOR-PEER-ADDRESS": other}),
+                key=key)
+            check("channel rebind to different peer -> 400",
+                  error_code(resp) == 400, str(resp.attributes.get("ERROR-CODE")))
+            # same-peer rebind (refresh) still works
+            resp, _, _ = await c.request(
+                authed(stun.Method.CHANNEL_BIND,
+                       {"CHANNEL-NUMBER": 0x4000, "XOR-PEER-ADDRESS": peer}),
+                key=key)
+            check("same-peer channel rebind refreshes ok",
+                  resp.message_class == stun.Class.RESPONSE)
 
             # ── 4. refresh / delete ───────────────────────────────────────
             resp, _, _ = await c.request(

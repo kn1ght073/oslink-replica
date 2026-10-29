@@ -5,7 +5,7 @@
 > done, what is next, and how to resume*. It is committed together with every
 > meaningful change, so the state survives resets.
 
-**Last updated:** 2026-10-29 10:20 UTC · HEAD at update: this commit
+**Last updated:** 2026-10-29 10:30 UTC · HEAD at update: this commit
 
 ---
 
@@ -67,7 +67,7 @@ input over an ordered datachannel. Full architecture:
 | 11 | Persistent task tracker (this file) + auto-commit cron procedure | `4fba366` | `PROGRESS.md` |
 | 12 | **wss/TLS signaling** — server `--tls-cert/--tls-key` (https+wss same port), agent `--tls-ca` pinning + `--tls-insecure`, constant-time token compare (hmac), TLS e2e test (9 checks: pinned/untrusted/bad-token/full WebRTC over wss) | `1f66ab4` | suite went 87 → 96 |
 | 13 | **TURN relay support** — signaling server announces coturn static-auth-secret credentials per join (`welcome.ice_servers`, OSLINK_TURN_URLS/SECRET/TTL or `--turn-url/--turn-secret`); agent auto-applies + `--ice-server/--turn-user/--turn-pass` manual override (inline `turn:user:pw@host`); web + Android apply welcome config automatically; `docs/SETUP_TURN.md` (coturn, Docker, external-ip, denied-peer-ip, verification, bandwidth math) | `36a6b92` | suite went 96 → 113 |
-| 13b | **mini-TURN relay data plane** — `tools/mini_turn.py`: pure-Python RFC 5766 TURN server on aioice's STUN codec (long-term creds, coturn REST static-auth-secret mode, allocate/refresh, per-IP permissions, channel-bind, bidirectional ChannelData, RFC 5389 retransmission-response cache, allocation reaper, relay-port-range); `tests/test_mini_turn.py` (39 checks) proves at protocol level: 401/438 dance, wrong-creds rejection, TCP→442, unpermitted send dropped, Data indications + ChannelData both ways, retransmitted ALLOCATE replays original response, expiry reaping, relay-port range, **signaling-server-minted credentials authenticate + a real aioice client relays through it**; `run_all.sh` now also runs test_turn.py (was missing); SETUP_TURN.md §7 (mini-turn) + §8 (aiortc first-TURN-only caveat, client dedup precedence) | this commit | suite went 113 → 152 |
+| 13b | **mini-TURN relay data plane** — `tools/mini_turn.py`: pure-Python RFC 5766 TURN server on aioice's STUN codec (long-term creds, coturn REST static-auth-secret mode, allocate/refresh, per-IP permissions, channel-bind, bidirectional ChannelData, RFC 5389 retransmission-response cache, allocation reaper, relay-port-range); `tests/test_mini_turn.py` (42 checks) proves at protocol level: 401/438 dance, unknown-user/wrong-creds/realm rejection, TCP→442, unpermitted send dropped, Data indications + ChannelData both ways, retransmitted ALLOCATE replays original response, channel-rebind-to-other-peer→400, expiry reaping, relay-port range, **signaling-server-minted credentials authenticate + a real aioice client relays through it**; `run_all.sh` now also runs test_turn.py (was missing); SETUP_TURN.md §7 (mini-turn) + §8 (aiortc first-TURN-only caveat, client dedup precedence) | this commit | suite went 113 → 155 |
 
 ### 🔲 Next up (in priority order)
 
@@ -88,7 +88,7 @@ input over an ordered datachannel. Full architecture:
 
 ## 3. Verification status
 
-- **152 automated checks** (`cd tests && ./run_all.sh`) — all green on the
+- **155 automated checks** (`cd tests && ./run_all.sh`) — all green on the
   current HEAD in the dev sandbox (Python 3.11+, aiortc 1.15, aioice 0.10,
   aiohttp 3.13).  `test_e2e.py` does a real WebRTC handshake; `test_tls.py`
   runs the same stack over https/wss with a pinned self-signed cert;

@@ -466,6 +466,12 @@ class MiniTurnServer:
         if not (0x4000 <= channel <= 0x7FFF):
             self._error(msg, addr, key, 400)
             return
+        # RFC 5766 §11.2: a channel already bound to a different peer
+        # cannot be rebound — the old binding must be deleted first.
+        old_entry = alloc.channels.get(channel)
+        if old_entry is not None and old_entry[0] != peer:
+            self._error(msg, addr, key, 400)
+            return
         now = time.time()
         # RFC 5766 §11: a ChannelBind also installs a permission for the IP
         alloc.permissions[str(ipaddress.ip_address(peer[0]))] = \
