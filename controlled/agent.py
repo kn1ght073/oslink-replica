@@ -117,6 +117,18 @@ except ImportError:
     except ImportError:
         GamepadMapper = None
 
+# ROI quality regions (task #16c) — the fovea patch plane. Optional module
+# in the same spirit as rcpb/h265: absent -> the agent just never opens the
+# roi datachannel and everything else works unchanged.
+try:
+    from roi import RoiStream, DEFAULTS as ROI_DEFAULTS
+except ImportError:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    try:
+        from roi import RoiStream, DEFAULTS as ROI_DEFAULTS
+    except ImportError:
+        RoiStream = None
+
 # ───────────────────────── input injection ─────────────────────────────
 # Windows VK codes match the LDMessage.KeyEvent mapping (they ARE Windows
 # virtual-key codes in the original protocol too).
@@ -644,10 +656,16 @@ class PatternTrack(MediaStreamTrack):
 
     kind = "video"
 
-    def __init__(self, fps: int = 30, w: int = 1280, h: int = 720):
+    def __init__(self, fps: int = 30, w: int = 1280, h: int = 720,
+                 roi_sink: dict = None):
         super().__init__()
         self.fps, self.w, self.h = fps, w, h
         self.on_resize = None
+        # task #16c: the ROI plane needs a frame source even in test-pattern
+        # mode — every pattern track stashes its latest rgb frame here (a
+        # shared dict, so whichever viewer's track is alive feeds the one
+        # RoiStream the agent owns).
+        self.roi_sink = roi_sink
         self._queue = asyncio.Queue(maxsize=2)
         self._running = True
 
@@ -678,6 +696,8 @@ class PatternTrack(MediaStreamTrack):
             img = img.astype(np.int16)
             img += np.array([sweep // 3, sweep // 4, sweep // 5], np.int16)
             img = np.clip(img, 0, 255).astype(np.uint8)
+            if self.roi_sink is not None:
+                self.roi_sink["frame"] = (img, self.w, self.h, t)
             # bouncing white box (motion is what proves liveness/latency)
             bw = 140
             bx = int((self.w - bw) * (0.5 + 0.45 * np.sin(t * 1.3)))
@@ -730,12 +750,17 @@ class InputHandler:
     sends "left"/"middle"/"right" and "none" for hover moves.
     """
 
-    def __init__(self, injector: Injector, touch=None, pad_profile="auto"):
+    def __init__(self, injector: Injector, touch=None, pad_profile="auto",
+                 on_pointer=None):
         self.inj = injector
         self.touch = touch        # LDPlayer/Android touch injector, if any
         self.last_seq = -1
         self.missing = []
         self.count = 0
+        # ROI quality plane (task #16c): every touch/wheel event knows where
+        # the controller's pointer is — forward it so the agent can crop the
+        # high-quality patch around it. Called with normalized (x, y).
+        self.on_pointer = on_pointer
         # gamepad snapshots -> local key events (task #16b); profile is
         # picked by the agent's --pad-profile (auto: android with --ldplayer,
         # desktop otherwise). None only if gamepad.py is missing.
@@ -769,6 +794,14 @@ class InputHandler:
 
         if t == "touch":
             pointers = m.get("pointers", [])
+            if self.on_pointer is not None:
+                # ROI plane: the pointer position rides along with every touch
+                # event (hover moves included — they carry the position too)
+                for p in pointers:
+                    try:
+                        self.on_pointer(float(p.get("x", 0)), float(p.get("y", 0)))
+                    except Exception:  # noqa: BLE001
+                        pass
             if self.touch is not None:
                 # touchscreen semantics: events land inside the Android
                 # guest (hover-only frames are meaningless there)
@@ -790,6 +823,11 @@ class InputHandler:
                             self.inj.button(btn, False)
                     # phase "move" (or button "none") only positions the cursor
         elif t == "wheel":
+            if self.on_pointer is not None:
+                try:
+                    self.on_pointer(float(m.get("x", 0.5)), float(m.get("y", 0.5)))
+                except Exception:  # noqa: BLE001
+                    pass
             if self.touch is not None:
                 self.touch.scroll(float(m.get("x", 0.5)), float(m.get("y", 0.5)),
                                   float(m.get("dy", 0)))
@@ -880,6 +918,7 @@ class ViewerSession:
         self.pc: RTCPeerConnection = None
         self.track = None
         self.control = None
+        self.roi = None          # fovea patch channel (task #16c)
         self.input_handler = None
         self.bitrate = 0
         self.pb = False   # protobuf framing negotiated (JSON until proven)
@@ -896,6 +935,10 @@ class AgentSession:
     joining (or an old one leaving) never disturbs the others. Input is
     last-writer-wins: any controller may inject; two controllers typing
     at once interleave on the machine like two local users would.
+
+    ROI quality plane (task #16c): ONE RoiStream (there is one pointer —
+    input is last-writer-wins) crops the fovea around the last pointer
+    position and fans the patches out to every viewer's roi channel.
     """
 
     def __init__(self, ws, room, token, args, touch=None):
@@ -908,6 +951,69 @@ class AgentSession:
         self.injector = None        # ONE injector — it is one machine
         self.shared_cap = None      # ONE capture — fans out to all tracks
         self.bitrate = int(getattr(args, "bitrate", 4000)) * 1000
+        # ROI patch plane: one stream, one shared pattern-frame sink
+        self._pattern_roi = {}      # test-pattern mode frame stash
+        self.roi = None            # RoiStream (lazy — see _start_roi)
+        self._roi_task = None
+
+    def _roi_frame(self):
+        """Latest full-resolution frame for the fovea cropper: the shared
+        capture (screen mode) or the pattern stash (test mode)."""
+        if getattr(self.args, "test_pattern", False):
+            return self._pattern_roi.get("frame")
+        if self.shared_cap is not None:
+            return self.shared_cap.frame
+        return None
+
+    def _roi_wanted(self):
+        return any(v.roi is not None and v.roi.readyState == "open"
+                   for v in self.viewers.values())
+
+    def _emit_roi(self, patch: dict):
+        """Fan one fovea patch out to every listening viewer, in that
+        viewer's negotiated framing (binary rc.Msg or JSON+base64)."""
+        import base64
+        for v in list(self.viewers.values()):
+            ch = v.roi
+            if ch is None or ch.readyState != "open":
+                continue
+            try:
+                if v.pb and rcpb is not None:
+                    ch.send(rcpb.encode_msg(patch))
+                else:
+                    ch.send(json.dumps({
+                        "type": "roi_patch", "seq": patch["seq"],
+                        "x": patch["x"], "y": patch["y"],
+                        "w": patch["w"], "h": patch["h"],
+                        "jpegB64": base64.b64encode(patch["jpeg"]).decode("ascii")}))
+            except Exception:  # noqa: BLE001 — one dead viewer must not stop the rest
+                pass
+
+    def _on_pointer(self, nx: float, ny: float):
+        if self.roi is not None:
+            self.roi.update_pointer(nx, ny)
+
+    def _start_roi(self):
+        """Lazy RoiStream creation + the 60 Hz tick task."""
+        if self.roi is not None or RoiStream is None:
+            return
+        if not getattr(self.args, "roi", True):
+            return
+        self.roi = RoiStream(
+            frame_source=self._roi_frame,
+            emit=self._emit_roi,
+            is_wanted=self._roi_wanted,
+            size=getattr(self.args, "roi_size", 320),
+            qscale=getattr(self.args, "roi_qscale", 3))
+        self._roi_task = asyncio.ensure_future(self.roi.run())
+
+    def _stop_roi(self):
+        if self.roi is not None:
+            self.roi.stop()
+            self.roi = None
+        if self._roi_task is not None:
+            self._roi_task.cancel()
+            self._roi_task = None
 
     def make_pc(self, v: ViewerSession) -> RTCPeerConnection:
         from aiortc import RTCConfiguration
@@ -918,7 +1024,8 @@ class AgentSession:
                                            None))))
 
         if self.args.test_pattern:
-            v.track = PatternTrack(fps=self.args.fps)
+            v.track = PatternTrack(fps=self.args.fps,
+                                   roi_sink=self._pattern_roi)
         else:
             if self.shared_cap is None:
                 self.shared_cap = CaptureThread(
@@ -937,9 +1044,19 @@ class AgentSession:
         # that viewer's own seq space.
         v.input_handler = InputHandler(
             self.injector, touch=self.touch,
-            pad_profile=getattr(self.args, "pad_profile", "auto") or "auto")
+            pad_profile=getattr(self.args, "pad_profile", "auto") or "auto",
+            on_pointer=self._on_pointer)
         v.bitrate = self.bitrate
         pc.addTrack(v.track)
+
+        # ROI quality plane (task #16c): a SECOND datachannel for the fovea
+        # patches — unordered + maxPacketLifeTime so a stale patch is simply
+        # dropped instead of retransmitted, and never blocks the ordered
+        # input channel behind 10-40 KB of JPEG. Created by the agent
+        # (answerer side); DCEP opens it in the browser as ondatachannel.
+        if RoiStream is not None and getattr(self.args, "roi", True):
+            v.roi = pc.createDataChannel("roi", ordered=False,
+                                         maxPacketLifeTime=500)
 
         # The CONTROLLER creates the "control" datachannel in its offer;
         # we attach to it here — same as the original app, where the phone
@@ -997,6 +1114,7 @@ class AgentSession:
                 await self._drop_viewer(v.pid)
 
         v.pc = pc
+        self._start_roi()      # the fovea plane starts with the first viewer
         return pc
 
     def _apply_hello(self, v: ViewerSession, m):
@@ -1067,10 +1185,11 @@ class AgentSession:
             self.shared_cap = None
 
     async def close_pc(self):
-        """Tear down ALL viewer sessions + the shared capture
-        (signaling lost / agent shutting down)."""
+        """Tear down ALL viewer sessions + the shared capture + the ROI
+        plane (signaling lost / agent shutting down)."""
         for pid in list(self.viewers):
             await self._drop_viewer(pid)
+        self._stop_roi()
         self.injector = None
 
     async def handle_offer(self, msg):
@@ -1340,6 +1459,15 @@ if __name__ == "__main__":
                          "on HEVC-capable hardware) — otherwise H.264")
     ap.add_argument("--test-pattern", action="store_true",
                     help="synthetic video source (no screen/permissions needed)")
+    ap.add_argument("--roi", action=argparse.BooleanOptionalAction, default=True,
+                    help="ROI quality regions (task #16c): send high-quality "
+                         "patches of the region under the pointer on a side "
+                         "datachannel (default on; --no-roi disables)")
+    ap.add_argument("--roi-size", type=int, default=320,
+                    help="ROI patch edge in capture pixels (default 320)")
+    ap.add_argument("--roi-qscale", type=int, default=3,
+                    help="ROI patch mjpeg qscale 2 (best) .. 31 (worst), "
+                         "default 3 (~ JPEG quality 90)")
     ap.add_argument("--pad-profile", choices=["auto", "android", "desktop"],
                     default="auto",
                     help="gamepad mapping table (task #16b): android = ADB "

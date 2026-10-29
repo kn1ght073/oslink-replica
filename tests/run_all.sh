@@ -29,6 +29,9 @@ echo
 echo "== gamepad mapping (wire codec + mapper + e2e) =="
 "$PY" test_gamepad.py
 echo
+echo "== ROI quality regions (fovea patch plane + e2e) =="
+"$PY" test_roi.py
+echo
 echo "== end-to-end (server + agent + viewer) =="
 "$PY" test_e2e.py
 echo

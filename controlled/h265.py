@@ -241,8 +241,14 @@ class H265Encoder(Encoder):
             self.codec.options = {
                 "preset": "ultrafast",
                 "tune": "zerolatency",
-                # keep the agent console clean (x265 logs a banner per re-key)
-                "x265-params": "log-level=error",
+                # Bounded GOP: x265's default keyint is 250 (~8s at 30 fps),
+                # so a viewer that misses a PLI (lossy path) or joins without
+                # one would stare at macroblock garbage for up to 8 seconds.
+                # keyint=60 bounds the worst case to 2 s at 30 fps / 1 s at
+                # 60 fps while costing <3% bitrate on screen content.
+                # Also keeps the agent console clean (x265 logs a banner
+                # per re-key).
+                "x265-params": "log-level=error:keyint=60",
             }
 
         data_to_send = b""

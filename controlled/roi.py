@@ -94,6 +94,8 @@ class RoiStream:
 
         self._jpeg = None                 # av CodecContext, re-keyed on size
         self._jpeg_size = None
+        self._jpeg_pts = 0                  # mjpeg wants monotonic pts (PyAV
+                                           # rejects a repeated pts with EINVAL)
 
     # ── pointer input (from the control plane) ──────────────────────────
 
@@ -119,7 +121,8 @@ class RoiStream:
         frame = av.VideoFrame.from_ndarray(
             crop, format="bgra" if crop.shape[2] == 4 else "rgb24")
         frame = frame.reformat(width=w, height=h, format="yuvj420p")
-        frame.pts = 1
+        self._jpeg_pts += 1
+        frame.pts = self._jpeg_pts
         frame.time_base = Fraction(1, 25)
         out = b"".join(bytes(p) for p in self._jpeg.encode(frame))
         return out

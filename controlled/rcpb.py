@@ -256,7 +256,9 @@ def _enc_roi(m: dict) -> bytes:
     _w_vint(b, 2, int(m.get("y", 0) or 0))
     _w_vint(b, 3, int(m.get("w", 0) or 0))
     _w_vint(b, 4, int(m.get("h", 0) or 0))
-    _w_ld(b, 5, _roi_jpeg_bytes(m))
+    jpeg = _roi_jpeg_bytes(m)
+    if jpeg:                         # proto3: empty bytes are omitted (JS matches)
+        _w_ld(b, 5, jpeg)
     return bytes(b)
 
 

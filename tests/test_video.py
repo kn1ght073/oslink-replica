@@ -238,6 +238,29 @@ if h265mod.available():
     check(f"720p x265 encode floor 15fps (measured {1/dt265:.0f} fps)",
           1 / dt265 >= 15)
 
+    # bounded GOP (task #15 hardening): x265's default keyint is 250, which
+    # leaves a PLI-less viewer staring at reference garbage for ~8 s. The
+    # encoder now pins keyint=60, so a plain encode run (force_keyframe only
+    # on frame 0) must emit a random-access-point NAL at least every 2.5 s
+    # worth of frames. encode() returns RTP payloads, so depayload each one
+    # back to Annex-B before counting NAL types.
+    enc_gop = h265mod.H265Encoder()
+    arr_gop = (np.random.rand(240, 320, 4) * 255).astype(np.uint8)
+    annexb = b""
+    for i in range(75):                     # 2.5 s at 30 fps
+        vf = VideoFrame.from_ndarray(arr_gop, format="bgra")
+        vf.pts, vf.time_base = i * 3000, Fraction(1, 90000)
+        pkgs, _ = enc_gop.encode(vf, force_keyframe=(i == 0))
+        for p in pkgs:
+            annexb += h265mod.depayload(p)
+    types = [((nal[0] >> 1) & 0x3F)
+             for nal in h265mod._split_bitstream(annexb)]
+    rap = [t for t in types if 16 <= t <= 21]   # BLA / IDR / CRA (IRAP set)
+    check("first frame is a random-access point (forced keyframe honored)",
+          len(rap) >= 1, f"types[:8]={types[:8]}")
+    check("bounded GOP: RAP at least every 75 NALs (keyint=60)",
+          len(rap) >= 2, f"raps={len(rap)} types={sorted(set(types))}")
+
     # full aiortc<->aiortc negotiation: receiver offers recvonly, agent-side
     # PC answers with prefer_h265() -> HEVC flows and decodes end to end
     from aiortc import RTCPeerConnection

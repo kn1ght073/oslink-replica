@@ -56,6 +56,10 @@
   button.on{background:rgba(34,211,167,.15);border-color:var(--accent);color:var(--accent)}
   main{position:relative;flex:1;background:#000;overflow:hidden;min-height:0}
   #video{width:100%;height:100%;object-fit:contain;display:block;cursor:crosshair;touch-action:none}
+  #roi{
+    position:absolute;inset:0;width:100%;height:100%;
+    pointer-events:none;z-index:2;display:none;   /* fovea patches (task #16c) */
+  }
   #overlay{
     position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
     background:rgba(5,8,12,.88);z-index:3;
@@ -97,6 +101,7 @@
 
 <main id="stage">
   <video id="video" autoplay playsinline muted></video>
+  <canvas id="roi"></canvas>
   <div id="overlay">
     <div class="panel">
       <h2>Connect to an agent</h2>
@@ -138,8 +143,9 @@ $('server').value = location.protocol.startsWith('http')
   ? `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`
   : 'ws://localhost:8443';
 
-// URL params: ?room=xxx&w=1280&fps=30&bw=2500  (quality hints are
-// requests — the agent clamps them against its own --max-width/--fps/--bitrate)
+// URL params: ?room=xxx&w=1280&fps=30&bw=2500&roi=0  (quality hints are
+// requests — the agent clamps them against its own --max-width/--fps/--bitrate;
+// roi=0 turns off the fovea patch overlay, task #16c)
 const QS = new URLSearchParams(location.search);
 if (QS.get('room')) $('room').value = QS.get('room');
 const WANT = {
@@ -180,7 +186,8 @@ if (S.cmdAsCtrl) { $('cmdBtn').classList.add('on'); $('cmdBtn').textContent = '�
 // releases into presses.
 const RC_TYPE = {hello: 0, hello_ack: 1, heartbeat: 2, heartbeat_ack: 3, bye: 4,
   screen_meta: 10, cursor: 11, touch: 20, wheel: 21, key: 22, text: 23,
-  clipboard_set: 24, clipboard_req: 25, clipboard: 26, pad: 27, input_ack: 30};
+  clipboard_set: 24, clipboard_req: 25, clipboard: 26, pad: 27, roi_patch: 28,
+  input_ack: 30};
 const RC_TYPE_NAME = {}; for (const k in RC_TYPE) RC_TYPE_NAME[RC_TYPE[k]] = k;
 const RC_PHASE = {down: 0, move: 1, up: 2, cancel: 3};
 const RC_PHASE_NAME = ['down', 'move', 'up', 'cancel'];
@@ -189,7 +196,7 @@ const RC_BUTTON_NAME = ['left', 'middle', 'right', 'none'];
 // body field no per type (absent = no body on the wire, like rcpb.py)
 const RC_HAS_BODY = {hello: 10, screen_meta: 11, cursor: 12, touch: 20,
   wheel: 21, key: 22, text: 23, clipboard_set: 24, clipboard: 24,
-  pad: 25, input_ack: 30};
+  pad: 25, roi_patch: 26, input_ack: 30};
 
 function rcVarint(n) {
   n = Math.floor(Number(n));
@@ -295,6 +302,16 @@ function rcEncode(d) {                      // internal dict -> rc.Msg bytes
       b.z(6, d.rx); b.z(7, d.ry);
       b.v(8, d.device);
       break;
+    case 'roi_patch': {                     // fovea patch (task #16c)
+      b.v(1, d.x); b.v(2, d.y); b.v(3, d.w); b.v(4, d.h);
+      let jb = d.jpeg;                      // bytes or base64 — either works
+      if (!jb && d.jpegB64) {
+        const s = atob(d.jpegB64); jb = new Uint8Array(s.length);
+        for (let i = 0; i < s.length; i++) jb[i] = s.charCodeAt(i);
+      }
+      if (jb && jb.length) b.ld(5, jb);
+      break;
+    }
     case 'text': case 'clipboard_set': case 'clipboard':
       b.str(1, d.text);
       break;
@@ -423,6 +440,21 @@ function rcDecBody(f, u8) {                 // body bytes -> dict (mirrors rcpb)
         else if (ff === 8) m.device = v;
       }
       return m;
+    case 26: {                              // RoiPatch -> jpegB64 (JSON-safe)
+      Object.assign(m, {x: 0, y: 0, w: 0, h: 0, jpegB64: ''});
+      for (const [ff, wt, v] of rcFields(u8)) {
+        if (wt === 0 && ff === 1) m.x = v;
+        else if (wt === 0 && ff === 2) m.y = v;
+        else if (wt === 0 && ff === 3) m.w = v;
+        else if (wt === 0 && ff === 4) m.h = v;
+        else if (ff === 5 && wt === 2) {
+          let s = '';
+          for (let i = 0; i < v.length; i++) s += String.fromCharCode(v[i]);
+          m.jpegB64 = btoa(s);
+        }
+      }
+      return m;
+    }
     case 30:                                // InputAck
       for (const [ff, wt, v] of rcFields(u8)) {
         if (ff === 1 && wt === 0) m.appliedSeq = v;
@@ -454,7 +486,7 @@ function rcDecode(data) {                   // rc.Msg bytes -> dict (null if bad
       else if (f === 3 && wt === 0) { r = rcReadVarint(u8, i); d.timeUs = r[0]; i = r[1]; }
       else if (wt === 2 && (f === 10 || f === 11 || f === 12 || f === 20 ||
                             f === 21 || f === 22 || f === 23 || f === 24 ||
-                            f === 25 || f === 30)) {
+                            f === 25 || f === 26 || f === 30)) {
         r = rcReadVarint(u8, i); const len = r[0]; i = r[1];   // past the length
         body = u8.subarray(i, i + len); bodyF = f; i += len;
       }
@@ -477,6 +509,83 @@ function rcDecode(data) {                   // rc.Msg bytes -> dict (null if bad
 
 const status = (t, cls) => { const p = $('pill'); p.textContent = t; p.className = cls || ''; };
 const setMsg = t => { $('msg').textContent = t; };
+
+// ── ROI quality plane: fovea patch compositing (task #16c) ───────────
+// The agent crops the region under the pointer at NATIVE resolution and
+// sends it as JPEG patches on a dedicated unordered datachannel — the
+// "roi" channel arrives here via ondatachannel. Painted onto a canvas
+// positioned exactly over the letterboxed video rect, expiring after a
+// short TTL (patches arrive ~100-200 ms AHEAD of the video plane; while
+// the pointer dwells the refreshes converge, and the TTL bounds any
+// patch-vs-video tearing on moving content).
+const ROI = {
+  on: QS.get('roi') !== '0',
+  dc: null,                 // the agent-created fovea channel
+  last: null,               // {x, y, w, h, jpegB64, until}
+  bitmap: null,             // last decoded ImageBitmap (async decode)
+  queued: false,
+};
+
+function roiClear() {
+  const c = $('roi');
+  c.style.display = 'none';
+  const ctx = c.getContext('2d');
+  if (ctx) ctx.clearRect(0, 0, c.width, c.height);
+  ROI.last = null; ROI.bitmap = null;
+}
+
+function roiPaint() {
+  ROI.queued = false;
+  if (!ROI.on || !S.pc || !ROI.last) return roiClear();
+  const now = performance.now();
+  if (now > ROI.last.until) return roiClear();
+  const bm = ROI.bitmap;
+  if (!bm) return;                        // bitmap still decoding
+  const r = videoRect();                  // letterboxed video rect (client space)
+  if (!r.w || !r.h) return;
+  const sr = stage.getBoundingClientRect();
+  const vw = video.videoWidth || S.meta.w, vh = video.videoHeight || S.meta.h;
+  const c = $('roi');
+  const dpr = window.devicePixelRatio || 1;
+  const cw = Math.round(sr.width * dpr), ch = Math.round(sr.height * dpr);
+  if (c.width !== cw || c.height !== ch) { c.width = cw; c.height = ch; }
+  const ctx = c.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, sr.width, sr.height);
+  ctx.imageSmoothingEnabled = false;       // crisp pixel look on upscale
+  ctx.drawImage(bm,
+    r.left - sr.left + ROI.last.x / vw * r.w,
+    r.top - sr.top + ROI.last.y / vh * r.h,
+    ROI.last.w / vw * r.w, ROI.last.h / vh * r.h);
+  c.style.display = 'block';
+}
+
+function roiSchedulePaint() {
+  if (!ROI.queued) { ROI.queued = true; requestAnimationFrame(roiPaint); }
+}
+
+function roiOnFrame(ev) {
+  if (!ROI.on) return;
+  let m = null;
+  try {
+    m = (ev.data instanceof ArrayBuffer) ? rcDecode(new Uint8Array(ev.data))
+                                         : JSON.parse(ev.data);
+  } catch (e) { return; }
+  if (!m || m.type !== 'roi_patch' || !(m.jpegB64 || '').length || !m.w) return;
+  ROI.last = {x: m.x, y: m.y, w: m.w, h: m.h,
+              until: performance.now() + 400};
+  // async JPEG decode — the paint lands a frame later, TTL covers it
+  createImageBitmap(new Blob([Uint8Array.from(atob(m.jpegB64), c => c.charCodeAt(0))],
+                              {type: 'image/jpeg'}))
+    .then(bm => { ROI.bitmap = bm; roiSchedulePaint(); })
+    .catch(() => {});
+}
+
+// expire stale patches so the overlay never lingers over moved-on video
+setInterval(() => {
+  if (ROI.last && performance.now() > ROI.last.until) roiClear();
+}, 150);
+window.addEventListener('resize', roiSchedulePaint);
 
 // ── control-plane helpers ─────────────────────────────────────────────
 function wsSend(o) { if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(o)); }
@@ -570,6 +679,14 @@ async function startSession() {
     const dc = pc.createDataChannel('control', {ordered: true});
     S.dc = dc;
     dc.binaryType = 'arraybuffer';   // protobuf rc.Msg frames arrive as ArrayBuffer
+    // the ROI plane: the agent creates the "roi" channel (answerer side,
+    // DCEP-opened) — high-quality patches of the region under the pointer
+    pc.ondatachannel = ev => {
+      if (ev.channel.label !== 'roi') return;
+      ev.channel.binaryType = 'arraybuffer';
+      ev.channel.onmessage = roiOnFrame;
+      ROI.dc = ev.channel;
+    };
     dc.onopen = () => {
       status('connected', 'ok');
       // pb:true offers the binary rc.Msg framing (task #14); the agent's
@@ -646,6 +763,7 @@ function teardownSession() {
   S.started = false; S.dc = null; S.pb = false;   // pb re-negotiates per session
   if (S.pc) { try { S.pc.close(); } catch (e) { /* noop */ } S.pc = null; }
   video.srcObject = null;
+  ROI.dc = null; roiClear();               // fovea overlay dies with the session
   releaseAllKeys();
   S.sticky.clear(); updateStickyBtns();
 }
