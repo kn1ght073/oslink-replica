@@ -5,7 +5,7 @@
 > done, what is next, and how to resume*. It is committed together with every
 > meaningful change, so the state survives resets.
 
-**Last updated:** 2026-10-29 12:05 UTC · HEAD at update: this commit
+**Last updated:** 2026-10-29 11:35 UTC · HEAD at update: this commit
 
 ---
 
@@ -69,6 +69,7 @@ input over an ordered datachannel. Full architecture:
 | 13 | **TURN relay support** — signaling server announces coturn static-auth-secret credentials per join (`welcome.ice_servers`, OSLINK_TURN_URLS/SECRET/TTL or `--turn-url/--turn-secret`); agent auto-applies + `--ice-server/--turn-user/--turn-pass` manual override (inline `turn:user:pw@host`); web + Android apply welcome config automatically; `docs/SETUP_TURN.md` (coturn, Docker, external-ip, denied-peer-ip, verification, bandwidth math) | `36a6b92` | suite went 96 → 113 |
 | 13b | **mini-TURN relay data plane** — `tools/mini_turn.py`: pure-Python RFC 5766 TURN server on aioice's STUN codec (long-term creds, coturn REST static-auth-secret mode, allocate/refresh, per-IP permissions, channel-bind, bidirectional ChannelData, RFC 5389 retransmission-response cache, allocation reaper, relay-port-range); `tests/test_mini_turn.py` (42 checks) proves at protocol level: 401/438 dance, unknown-user/wrong-creds/realm rejection, TCP→442, unpermitted send dropped, Data indications + ChannelData both ways, retransmitted ALLOCATE replays original response, channel-rebind-to-other-peer→400, expiry reaping, relay-port range, **signaling-server-minted credentials authenticate + a real aioice client relays through it**; `run_all.sh` now also runs test_turn.py (was missing); SETUP_TURN.md §7 (mini-turn) + §8 (aiortc first-TURN-only caveat, client dedup precedence) | `1580efc` | suite went 113 → 155 |
 | 14 | **Binary control channel (protobuf)** — `controlled/rcpb.py`: dependency-free proto3 codec for `proto/remotecontrol.proto` (rc.Msg envelope, oneof body, proto3 default-omission with ONE exception: Key.down is always on the wire because the JSON plane defaults it true — omitted false would turn key releases into presses); negotiation: JSON hello carries `"pb":true` → agent flips to binary (old agents/controllers silently stay JSON; both sides accept both formats per message); agent datachannel now dispatches string=JSON / binary=rc.Msg and replies in kind; `web/index.html` ships a byte-identical JS codec (touch frame 167 B JSON → 48 B pb); `tests/test_proto.py` (71 checks): varints, all-type roundtrips, default-fill semantics, packed+unpacked repeated, unknown field/type skip, malformed→None, golden hand-derived frames, InputHandler on pb dicts (key-up regression!), loss detection, **node-verified byte-identical Python↔JS interop**; .proto extended (Pointer.button enum, Hello quality hints mw/fpsHint/bwBps) | this commit | suite went 155 → 226 |
+| 15d | **Docs: ELI10 explainer** — `docs/ELI10_HOW_IT_WORKS.md`: how LDPlayer's screen gets captured (framebuffer/scrcpy-inside-the-guest vs window-crop), squished (H.264), carried (signaling/STUN/TURN vs ZEGO), and how taps travel back (normalized coords, protobuf, evdev injection) — everything explained to a 10-year-old, with a kid-words→grown-up-words table | this commit | answers the user's "how does it capture LDPlayer" question |
 
 ### 🔲 Next up (in priority order)
 
