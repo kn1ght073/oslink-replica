@@ -12,8 +12,9 @@
 //
 // Wire deployment (protocol v2): each datachannel message is one serialized
 // `rc.Msg`. Detection is by transport type — JSON text frames = v1,
-// binary frames = v2 (this schema). The first frame (controller `hello`)
-// locks the session's mode; see controlled/rcproto.py + web/index.html.
+// binary frames = v2 (this schema). Both sides accept both per message;
+// the JSON hello offers v2 with "pb": true. See controlled/rcpb.py +
+// web/index.html (byte-identical codecs, proven by tests/test_proto.py).
 
 syntax = "proto3";
 package rc;
@@ -71,7 +72,7 @@ message Msg {
 message Hello {
   string deviceId   = 1;  // stable per-install id
   string deviceName = 2;  // human readable
-  uint32 protocol   = 3;  // 1 = JSON v1, 2 = this binary schema
+  uint32 protocol   = 3;  // bump on breaking changes (JSON v1 = 1)
   // controlled side fills these:
   uint32 screenW    = 4;  // pixels (also sent in ScreenMeta after change)
   uint32 screenH    = 5;

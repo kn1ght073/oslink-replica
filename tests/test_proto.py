@@ -326,6 +326,16 @@ function stable(o) {{
   }}
   return o;
 }}
+function deepEq(a, b) {{
+  if (Array.isArray(a) && Array.isArray(b))
+    return a.length === b.length && a.every((x, i) => deepEq(x, b[i]));
+  if (a && b && typeof a === 'object' && typeof b === 'object') {{
+    const ka = Object.keys(a), kb = Object.keys(b);
+    return ka.length === kb.length && ka.every(k => deepEq(a[k], b[k]));
+  }}
+  if (typeof a === 'number' && typeof b === 'number') return a === b;
+  return a === b;
+}}
 if (mode === 'enc') {{
   for (const line of lines) {{
     const msg = JSON.parse(line);
@@ -333,10 +343,11 @@ if (mode === 'enc') {{
   }}
 }} else {{
   for (const line of lines) {{
-    const [b64, expected] = line.split(' ');
+    const [b64, ...rest] = line.split(' ');
+    const expected = JSON.parse(rest.join(' '));
     const got = RC.rcDecode(new Uint8Array(Buffer.from(b64, 'base64')));
-    process.stdout.write((JSON.stringify(stable(got)) === expected ? 'ok' : 'FAIL')
-      + ' ' + JSON.stringify(stable(got)) + '\\n');
+    process.stdout.write((deepEq(stable(got), expected) ? 'ok'
+      : JSON.stringify(stable(got))) + '\\n');
   }}
 }}
 """, "utf-8")
@@ -370,17 +381,22 @@ if (mode === 'enc') {{
             return o
 
         dec_in = "\n".join(
-            f"{base64.b64encode(rcpb.encode_msg(m)).decode()} "
-            f"{json.dumps(stable_py(rcpb.decode_msg(rcpb.encode_msg(m))))}"
-            for m in FIXTURES)
+            base64.b64encode(rcpb.encode_msg(m)).decode() for m in FIXTURES)
         r = subprocess.run([NODE, str(harness), "dec"], input=dec_in,
                            capture_output=True, text=True, timeout=60)
         check("node dec harness runs", r.returncode == 0, r.stderr[:400])
         outs = r.stdout.strip().splitlines()
-        check("Python-encoded frames decode identically in JS",
-              len(outs) == len(FIXTURES) and all(o.startswith("ok")
-                                                 for o in outs),
-              next((o for o in outs if not o.startswith("ok")), "")[:400])
+        dec_ok, dec_bad = len(outs) == len(FIXTURES), "count mismatch"
+        for m, line in zip(FIXTURES, outs):
+            try:
+                got = json.loads(line)
+                want = stable_py(rcpb.decode_msg(rcpb.encode_msg(m)))
+                if got != want:               # 0 == 0.0 in Python: int/float
+                    dec_ok = False            # text form must not matter
+                    dec_bad = f"{m['type']}: {line[:160]}"
+            except Exception as e:  # noqa: BLE001
+                dec_ok, dec_bad = False, f"{m['type']}: {e!r} {line[:120]}"
+        check("Python-encoded frames decode identically in JS", dec_ok, dec_bad)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

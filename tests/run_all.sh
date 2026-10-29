@@ -23,6 +23,9 @@ echo
 echo "== mini-TURN relay data plane (RFC 5766 e2e, no coturn needed) =="
 "$PY" test_mini_turn.py
 echo
+echo "== protobuf control channel (rcpb + web codec interop) =="
+"$PY" test_proto.py
+echo
 echo "== end-to-end (server + agent + viewer) =="
 "$PY" test_e2e.py
 echo

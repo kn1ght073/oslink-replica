@@ -177,13 +177,22 @@ with the same protocol if you want an installable controller.
 
 The web controller normalizes every pointer to **[0,1] in video space**
 (letterbox-aware, like the original's `TouchOverlay`), batches the full
-active pointer set with a monotonic `seq`, and sends JSON over the ordered
+active pointer set with a monotonic `seq`, and sends it over the ordered
 datachannel. The agent denormalizes to pixels and injects with the OS
 native API — `SendInput` (Windows), `pyautogui` (macOS), `xdotool`
 (Linux/X11). Wheel, key (Windows VK), IME text and a key strip
 (ESC/TAB/ENTER/WIN/CTRL/ALT) all work, and the agent replies with
 `input_ack` every 100 events including a lost-sequence list — the same
 reliability contract as `MultiTouchRsp`.
+
+**Framing (v1 JSON, v2 protobuf).** By default messages are JSON text
+frames — human-readable and debuggable. The hello can offer `"pb": true`,
+and both sides then switch to binary `rc.Msg` protobuf frames
+(`proto/remotecontrol.proto`, codec `controlled/rcpb.py` + the byte-identical
+JS mirror in `web/index.html`) — same messages at roughly a third of the
+size and far cheaper to encode/decode at 60 Hz. Both sides accept both
+formats on every message, so old agents/controllers negotiate down to JSON
+transparently. `tests/test_proto.py` proves the two codecs byte-identical.
 
 ### 2.4 LDPlayer access in the replica
 
@@ -217,6 +226,7 @@ the browser, independent of window size, DPI or letterboxing.
 | Video source (PC) | `capture.exe` / OBS win-capture | `mss` capture thread (bgra → swscale) |
 | Video source (LDPlayer) | scrcpy framebuffer over ADB | window crop fitted to guest aspect |
 | Input transport | ZEGO ordered control stream (`controlStreamID`) | ordered `RTCDataChannel` ("control") |
+| Input framing | `LD.Msg` protobuf envelope | v2: same idea — `rc.Msg` protobuf (`rcpb.py`); v1 JSON fallback auto-negotiated |
 | Input semantics | `MultiTouchReq` [0,1] + full pointer set + seq, `MultiTouchRsp` every 100 | same message shape (JSON), same ack/lost-list contract |
 | Injection (desktop) | `LdVKbd`/`LdVMou` kernel virtual HID | `SendInput` / `pyautogui` / `xdotool` |
 | Injection (LDPlayer) | guest evdev via scrcpy fork | guest evdev via ADB `sendevent` |
