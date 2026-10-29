@@ -796,10 +796,12 @@ class AgentSession:
         self.input_handler = None
 
     def make_pc(self) -> RTCPeerConnection:
-        from aiortc import RTCConfiguration, RTCIceServer
+        from aiortc import RTCConfiguration
 
         pc = RTCPeerConnection(configuration=RTCConfiguration(
-            iceServers=[RTCIceServer(u) for u in self.args.stun]))
+            ice_servers_ice(self.args,
+                            remote=getattr(self.args, "ice_servers_remote",
+                                           None))))
 
         if self.args.test_pattern:
             self.track = PatternTrack(fps=self.args.fps)
@@ -931,6 +933,11 @@ class AgentSession:
                 msg = json.loads(raw)
                 op = msg.get("op")
                 if op == "welcome":
+                    remote = msg.get("ice_servers")
+                    if remote:
+                        self.args.ice_servers_remote = remote
+                        urls = [u for e in remote for u in e.get("urls", [])]
+                        log.info("server announced ice servers: %s", urls)
                     continue
                 if op == "peer_joined":
                     log.info("sig: %s %s", op, msg.get("role", ""))
@@ -969,6 +976,77 @@ class AgentSession:
                     continue
         finally:
             await self.close_pc()
+
+
+def parse_ice_server(spec: str, user: str = None, pwd: str = None) -> dict:
+    """Parse an --ice-server spec into an RTCIceServer-shaped dict.
+
+    Accepted forms:
+      stun:host:port                        no credentials
+      turn:host:port?transport=udp          credentials from --turn-user/--turn-pass
+      turn:user:pass@host:port              inline credentials
+    Returns {"urls": [..], "username": .., "credential": ..} (credential
+    keys omitted when unknown) — the same shape the signaling server puts
+    into welcome.ice_servers.
+    """
+    spec = spec.strip()
+    scheme = spec.split(":", 1)[0].lower()
+    if scheme not in ("stun", "turn", "turns"):
+        raise ValueError(f"unsupported ice-server scheme: {spec!r}")
+    entry = {"urls": [spec]}
+    if "@" in spec and scheme in ("turn", "turns"):
+        creds, _, hostpart = spec.rpartition("@")
+        userinfo = creds.partition(":")[2]      # drop the "turn:" scheme
+        u, _, p = userinfo.partition(":")
+        if u:
+            entry["username"] = u
+            entry["credential"] = p
+            entry["urls"] = [f"{scheme}:{hostpart}"]
+    elif user and scheme in ("turn", "turns"):
+        entry["username"] = user
+        entry["credential"] = pwd or ""
+    return entry
+
+
+def ice_servers_ice(args, remote: list = None) -> list:
+    """Final RTCIceServer list for make_pc.
+
+    Merge order (first wins on duplicate urls):
+      1. local flags: --ice-server (+ --turn-user/--turn-pass), --stun
+      2. remote: the signaling server's welcome.ice_servers (TURN the
+         operator deployed) — used only for urls not seen locally
+    """
+    from aiortc import RTCIceServer
+
+    merged, seen = [], set()
+    for spec in (getattr(args, "ice_server", None) or []):
+        try:
+            e = parse_ice_server(spec, getattr(args, "turn_user", None),
+                                 getattr(args, "turn_pass", None))
+        except ValueError as exc:
+            log.warning("%s — ignoring", exc)
+            continue
+        u = tuple(e["urls"])
+        if u not in seen:
+            seen.add(u)
+            merged.append(e)
+    for u in (args.stun or []):
+        if (u,) not in seen:
+            seen.add((u,))
+            merged.append({"urls": [u]})
+    for e in (remote or []):
+        if not isinstance(e, dict) or not e.get("urls"):
+            continue
+        u = tuple(e["urls"])
+        if u not in seen:
+            seen.add(u)
+            merged.append({"urls": list(e["urls"]),
+                           "username": e.get("username"),
+                           "credential": e.get("credential")})
+    if not merged:
+        merged = [{"urls": ["stun:stun.l.google.com:19302"]}]
+    return [RTCIceServer(urls=e["urls"], username=e.get("username"),
+                         credential=e.get("credential")) for e in merged]
 
 
 def agent_ssl_context(args):
@@ -1060,6 +1138,16 @@ if __name__ == "__main__":
     ap.add_argument("--stun", action="append", default=None,
                     help="STUN url, repeatable ('none' disables; loopback "
                          "needs none and starts fastest)")
+    ap.add_argument("--ice-server", action="append", default=None,
+                    help="full ICE server (repeatable): stun:host:port, "
+                         "turn:host:port, turn:user:pass@host:port. If the "
+                         "signaling server announces TURN (OSLINK_TURN_URLS) "
+                         "you normally don't need this")
+    ap.add_argument("--turn-user", default=None,
+                    help="TURN username for --ice-server turn: entries "
+                         "(not needed for the server-announced config)")
+    ap.add_argument("--turn-pass", default=None,
+                    help="TURN password/secret for --ice-server turn: entries")
     ap.add_argument("--tls-ca", default=None, metavar="PEM",
                     help="trust this CA/cert for wss:// signaling "
                          "(self-signed: pass the server's cert.pem)")

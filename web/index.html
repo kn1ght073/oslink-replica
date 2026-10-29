@@ -149,6 +149,7 @@ const WANT = {
 const S = {
   ws: null, pc: null, dc: null,
   agentPid: null,
+  iceServers: [{urls: 'stun:stun.l.google.com:19302'}],  // replaced by welcome.ice_servers
   joined: false, started: false, sessionAttempts: 0,
   seq: 0, eventsSent: 0,
   meta: {w: 1280, h: 720},
@@ -192,6 +193,15 @@ function route(m) {
   switch (m.op) {
     case 'welcome': {
       S.joined = true;
+      // the server hands out its ICE config (incl. TURN credentials with
+      // static-auth-secret) to every joiner — see docs/SETUP_TURN.md
+      if (Array.isArray(m.ice_servers) && m.ice_servers.length) {
+        S.iceServers = m.ice_servers.map(e => ({
+          urls: e.urls,
+          ...(e.username ? {username: e.username} : {}),
+          ...(e.credential ? {credential: e.credential} : {})
+        }));
+      }
       const ag = (m.peers || []).find(p => p.role === 'agent');
       if (ag) agentOnline(ag.pid);
       else {
@@ -236,7 +246,7 @@ async function startSession() {
   status('negotiating…', 'warn');
   overlay.classList.add('hidden');
   try {
-    const pc = new RTCPeerConnection({iceServers: [{urls: 'stun:stun.l.google.com:19302'}]});
+    const pc = new RTCPeerConnection({iceServers: S.iceServers});
     S.pc = pc;
 
     // receive-only video; prefer H.264 (the original's codec), keep fallbacks

@@ -11,7 +11,8 @@ analysis and `docs/OSLINK_WINDOWS_ANALYSIS.md` for the Windows-exe study
 (how the Google-account pairing and the ZEGO session actually work).
 
 **Setup guides:** [macOS](docs/SETUP_MAC.md) · [Windows](docs/SETUP_WINDOWS.md) ·
-[Android controller](docs/SETUP_ANDROID.md) · **[LDPlayer mode](docs/SETUP_LDPLAYER.md)**
+[Android controller](docs/SETUP_ANDROID.md) · **[LDPlayer mode](docs/SETUP_LDPLAYER.md)** ·
+**[TURN relay](docs/SETUP_TURN.md)**
 
 **Research:** [Android audit PDF](docs/OSLink_RE_Audit_and_Replication_Blueprint.pdf) ·
 [Windows exe analysis](docs/OSLINK_WINDOWS_ANALYSIS.md) ·
@@ -131,6 +132,7 @@ oslink-replica/
 | `controller/` | Android Studio project (Kotlin + google-webrtc) — same protocol, touch overlay |
 | `docs/SETUP_MAC.md`, `docs/SETUP_WINDOWS.md`, `docs/SETUP_ANDROID.md`, `docs/SETUP_LDPLAYER.md` | Step-by-step guides per platform |
 | `docs/CONNECTION_FLOW.md` | **How the connection works** — original vs replica, step by step, incl. how LDPlayer is accessed |
+| `docs/SETUP_TURN.md` | **TURN relay guide** — coturn + static-auth-secret, auto-distributed to all clients |
 | `docs/OSLink_RE_Audit_and_Replication_Blueprint.pdf` | Full Android reverse-engineering audit (14 pages) |
 | `docs/OSLINK_WINDOWS_ANALYSIS.md` | **Windows exe deep-dive**: installer anatomy, account pairing (Google via LDPlayer account + `/user/hwpcLogin`), device registration, relay + ZEGO session, virtual-HID drivers, scrcpy-fork emulator path — with evidence from live logs |
 | `tools/limewire-dl/` | Download + decrypt any LimeWire E2E passphrase link from the CLI (full crypto chain documented) |
@@ -171,6 +173,9 @@ python3 signaling_server.py 8443              # 0.0.0.0 — LAN reachable
 python3 signaling_server.py 8443 --host 127.0.0.1   # localhost only
 OSLINK_TOKEN=secret python3 signaling_server.py     # override dev token
 python3 signaling_server.py --tls-cert cert.pem --tls-key key.pem   # https/wss
+OSLINK_TURN_URLS="turn:turn.x:3478?transport=udp" \
+OSLINK_TURN_SECRET=$(openssl rand -hex 32) \
+python3 signaling_server.py                  # announce TURN to every joiner
 ```
 
 **2. Controlled agent** (the machine being viewed):
@@ -182,6 +187,7 @@ python3 agent.py --server ws://<host>:8443 --room demo --token changeme-dev-toke
 # video knobs: --fps 30|60 --bitrate 4000 (kbps) --max-width 1920
 # LDPlayer on this PC: add --ldplayer (see docs/SETUP_LDPLAYER.md)
 # wss:// signaling: add --tls-ca cert.pem (pin a self-signed cert)
+# TURN: normally auto (server announces it); manual: --ice-server "turn:user:pw@host:3478"
 ```
 
 Platform notes:
@@ -215,7 +221,10 @@ WebSocket + datachannel (below).
 ```jsonc
 {"op":"join",   "role":"agent"|"viewer", "room":"demo", "token":"…"}
 {"op":"welcome","room":"demo","role":"viewer","pid":"viewer-1a2b3c",
- "peers":[{"pid":"agent-9f8e7d","role":"agent"}]}
+ "peers":[{"pid":"agent-9f8e7d","role":"agent"}],
+ "ice_servers":[{"urls":["turn:turn.x:3478?transport=udp"],
+                 "username":"1700000000:viewer-1a2b3c",   // only when
+                 "credential":"base64-hmac"}]}             // TURN configured
 {"op":"peer_joined","pid":"agent-9f8e7d","role":"agent"}
 {"op":"peer_left","pid":"…","role":"…"}
 {"op":"sdp","to":"agent-9f8e7d","sdp":{"type":"offer","sdp":"v=0…"}}
@@ -276,7 +285,9 @@ cd tests && ./run_all.sh
 # test_e2e.py        —  9 checks (server + agent + viewer, real WebRTC)
 # test_tls.py         —  9 checks (https/wss signaling, pinned self-signed
 #                      cert, bad-token + untrusted-client rejection)
-#                     = 96 checks total
+# test_turn.py        — 17 checks (coturn REST credentials, welcome
+#                      distribution, client-side merge/dedup rules)
+#                     = 113 checks total
 ```
 
 `test_e2e.py` spawns the real server and agent CLIs, streams the test
@@ -289,8 +300,11 @@ the same flow a browser performs.
   server, `--tls-ca` pinning on the agent (see the setup guides; verified by
   `tests/test_tls.py`). What remains is a real certificate (Let's Encrypt
   etc.) instead of self-signed, and rotating the token out of the repo default.
-- Deploy a TURN server (`coturn`) for NATs that block P2P; the stats pill
-  shows P2P vs TURN
+- ~~Deploy a TURN server~~ — **done**: [docs/SETUP_TURN.md](docs/SETUP_TURN.md)
+  (coturn + `use-auth-secret`; the signaling server hands per-session
+  credentials to every joiner — agent, web and Android pick them up
+  automatically; `--ice-server` for manual overrides). Remaining: running
+  coturn on your own VPS is on you (that's the guide).
 - Replace the JSON control channel with `proto/remotecontrol.proto` messages
 - Add H.265 + ROI quality regions, gamepad mapping, multi-view rooms
 

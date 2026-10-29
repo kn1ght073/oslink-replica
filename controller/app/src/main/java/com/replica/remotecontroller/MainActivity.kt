@@ -131,10 +131,35 @@ class MainActivity : AppCompatActivity() {
             .createPeerConnectionFactory()
     }
 
+    // the signaling server announces its ICE config (incl. TURN credentials
+    // with static-auth-secret) in the welcome message — docs/SETUP_TURN.md
+    @Volatile private var welcomeIceServers: List<PeerConnection.IceServer> = emptyList()
+
+    private fun iceServersFromWelcome(): List<PeerConnection.IceServer> =
+        welcomeIceServers
+
+    private fun parseWelcomeIceServers(msg: JSONObject) {
+        val arr = msg.optJSONArray("ice_servers") ?: return
+        val out = mutableListOf<PeerConnection.IceServer>()
+        for (i in 0 until arr.length()) {
+            val e = arr.optJSONObject(i) ?: continue
+            val urls = e.optJSONArray("urls") ?: continue
+            for (j in 0 until urls.length()) {
+                val b = PeerConnection.IceServer.builder(urls.optString(j))
+                if (e.has("username")) b.setUsername(e.optString("username"))
+                if (e.has("credential")) b.setPassword(e.optString("credential"))
+                out.add(b.createIceServer())
+            }
+        }
+        if (out.isNotEmpty()) welcomeIceServers = out
+    }
+
     private fun buildPeerConnection() {
         val rtcConfig = PeerConnection.RTCConfiguration(
-            listOf(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302")
-                .createIceServer())).apply {
+            iceServersFromWelcome()
+                .ifEmpty { listOf(PeerConnection.IceServer
+                    .builder("stun:stun.l.google.com:19302").createIceServer()) }
+        ).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
         }
 
@@ -220,6 +245,7 @@ class MainActivity : AppCompatActivity() {
                 val msg = JSONObject(text)
                 when (msg.optString("op")) {
                     "welcome" -> {
+                        parseWelcomeIceServers(msg)
                         // agent may already be in the room before we joined
                         val peers = msg.optJSONArray("peers")
                         if (peers != null) for (i in 0 until peers.length()) {

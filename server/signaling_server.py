@@ -40,13 +40,18 @@ Token: env OSLINK_TOKEN (default "changeme-dev-token" — dev stub only!).
 Then open  http://localhost:8443/  in a browser for the web controller.
 """
 import argparse
+import base64
+import hashlib
 import hmac
 import json
 import logging
 import os
 import ssl
 import sys
+import time
 import uuid
+import base64
+import hashlib
 from pathlib import Path
 
 try:
@@ -58,6 +63,48 @@ log = logging.getLogger("signal")
 
 AUTH_TOKEN = os.environ.get("OSLINK_TOKEN", "changeme-dev-token")
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+
+# ── TURN distribution (coturn "REST API" / static-auth-secret) ──────────
+# Set OSLINK_TURN_URLS (comma-separated turn:/stun: urls) and optionally
+# OSLINK_TURN_SECRET (coturn's static-auth-secret). Every joiner's welcome
+# then carries time-limited TURN credentials generated per session —
+# clients (agent/web/Android) pick them up automatically. See
+# docs/SETUP_TURN.md.
+TURN_URLS = [u.strip() for u in
+             os.environ.get("OSLINK_TURN_URLS", "").split(",") if u.strip()]
+TURN_SECRET = os.environ.get("OSLINK_TURN_SECRET", "")
+TURN_TTL = int(os.environ.get("OSLINK_TURN_TTL", "3600"))  # seconds
+
+
+def turn_ice_servers(pid: str, now: float = None) -> list:
+    """ICE-server list for a joiner, coturn REST-auth style.
+
+    With a static-auth-secret set, credentials are
+      username   = "<unix-expiry>:<pid>"
+      credential = base64( hmac-sha1( secret, username ) )
+    which is exactly what coturn's `use-auth-secret` expects, so the
+    server never needs a realm/realm-file and creds expire on their own.
+    Without a secret, urls are announced without credentials (works for
+    stun: entries and for turn servers with auth disabled on a LAN).
+    """
+    if not TURN_URLS:
+        return []
+    now = time.time() if now is None else now
+    entry = {"urls": list(TURN_URLS)}
+    if TURN_SECRET:
+        expiry = int(now) + TURN_TTL
+        username = f"{expiry}:{pid}"
+        digest = hmac.new(TURN_SECRET.encode(), username.encode(),
+                          hashlib.sha1).digest()
+        entry["username"] = username
+        entry["credential"] = base64.b64encode(digest).decode()
+        entry["ttl"] = TURN_TTL
+    return [entry]
+
+
+def welcome_ice_servers(pid: str) -> list:
+    """Public wrapper kept separate so tests can monkeypatch TURN_URLS."""
+    return turn_ice_servers(pid)
 
 
 class Room:
@@ -129,12 +176,17 @@ async def handle_ws(request):
                     continue
                 pid = f"{role}-{uuid.uuid4().hex[:6]}"
                 room.members[ws] = {"pid": pid, "role": role}
-                await ws.send_json({"op": "welcome", "room": room.rid, "role": role,
-                                    "pid": pid, "peers": room.peer_list()})
+                welcome = {"op": "welcome", "room": room.rid, "role": role,
+                           "pid": pid, "peers": room.peer_list()}
+                ice = welcome_ice_servers(pid)
+                if ice:
+                    welcome["ice_servers"] = ice
+                await ws.send_json(welcome)
                 await room.broadcast({"op": "peer_joined", "pid": pid, "role": role},
                                      exclude=ws)
-                log.info("join room=%s pid=%s role=%s peers=%s",
-                         room.rid, pid, role, room.peer_list())
+                log.info("join room=%s pid=%s role=%s peers=%s%s",
+                         room.rid, pid, role, room.peer_list(),
+                         " ice_servers=yes" if ice else "")
 
             elif op in ("sdp", "ice"):
                 if room is None or ws not in room.members:
@@ -205,7 +257,20 @@ def main():
                     help="TLS certificate (enables https/wss on this port)")
     ap.add_argument("--tls-key", metavar="PEM",
                     help="TLS private key matching --tls-cert")
+    ap.add_argument("--turn-url", action="append", default=None,
+                    help="TURN/STUN url announced to joiners, repeatable "
+                         "(env OSLINK_TURN_URLS, comma-separated)")
+    ap.add_argument("--turn-secret", default=None,
+                    help="coturn static-auth-secret (env OSLINK_TURN_SECRET); "
+                         "omit for credential-free announcement")
     args = ap.parse_args()
+
+    global TURN_URLS, TURN_SECRET
+    if args.turn_url:
+        TURN_URLS = [u for spec in args.turn_url for u in spec.split(",")
+                     if u.strip()]
+    if args.turn_secret is not None:
+        TURN_SECRET = args.turn_secret
 
     if bool(args.tls_cert) != bool(args.tls_key):
         sys.exit("--tls-cert and --tls-key must be given together")
@@ -230,6 +295,9 @@ def main():
     if ssl_ctx:
         print(" tls           : ON — cert must be trusted by browsers and")
         print("                 the agent (self-signed: agent --tls-ca cert.pem)")
+    if TURN_URLS:
+        print(f" turn          : {', '.join(TURN_URLS)}"
+              f" ({'static-auth-secret' if TURN_SECRET else 'no credentials'})")
     if args.host == "0.0.0.0":
         print(" note: bound to all interfaces (LAN reachable).")
         print("       use --host 127.0.0.1 for localhost-only.")

@@ -5,7 +5,7 @@
 > done, what is next, and how to resume*. It is committed together with every
 > meaningful change, so the state survives resets.
 
-**Last updated:** 2026-10-29 09:35 UTC · HEAD at update: this commit
+**Last updated:** 2026-10-29 10:10 UTC · HEAD at update: this commit
 
 ---
 
@@ -65,13 +65,13 @@ input over an ordered datachannel. Full architecture:
 | 9 | Docs: end-to-end connection-flow deep-dive (original ↔ replica table) | `81f5bf7` | `docs/CONNECTION_FLOW.md` |
 | 10 | Docs: LDPlayer quickstart + macOS/Windows guide refresh | `81f5bf7` | `docs/SETUP_LDPLAYER.md` etc. |
 | 11 | Persistent task tracker (this file) + auto-commit cron procedure | `4fba366` | `PROGRESS.md` |
-| 12 | **wss/TLS signaling** — server `--tls-cert/--tls-key` (https+wss same port), agent `--tls-ca` pinning + `--tls-insecure`, constant-time token compare (hmac), TLS e2e test (9 checks: pinned/untrusted/bad-token/full WebRTC over wss) | this commit | suite now **96 checks** |
+| 12 | **wss/TLS signaling** — server `--tls-cert/--tls-key` (https+wss same port), agent `--tls-ca` pinning + `--tls-insecure`, constant-time token compare (hmac), TLS e2e test (9 checks: pinned/untrusted/bad-token/full WebRTC over wss) | `1f66ab4` | suite went 87 → 96 |
+| 13 | **TURN relay support** — signaling server announces coturn static-auth-secret credentials per join (`welcome.ice_servers`, OSLINK_TURN_URLS/SECRET/TTL or `--turn-url/--turn-secret`); agent auto-applies + `--ice-server/--turn-user/--turn-pass` manual override (inline `turn:user:pw@host`); web + Android apply welcome config automatically; `docs/SETUP_TURN.md` (coturn, Docker, external-ip, denied-peer-ip, verification, bandwidth math) | this commit | suite went 96 → 113 |
 
 ### 🔲 Next up (in priority order)
 
 | # | Task | Where | Status |
 |---|------|-------|--------|
-| 13 | **TURN deployment guide** — coturn config for NAT traversal, `turn:` credential plumbing in agent + web + Android | new `docs/SETUP_TURN.md` + `--ice-servers` flags | not started |
 | 14 | **Binary control channel** — implement `proto/remotecontrol.proto` (protobuf framing on the datachannel, keep JSON as v1 fallback) | `controlled/agent.py`, `web/index.html` | schema exists |
 | 15 | **H.265 option** — `--codec h265` where aiortc/av support it (bandwidth on constrained links) | `agent.py` | not started |
 | 16 | Nice-to-haves from the audit: ROI quality regions, gamepad mapping, multi-view rooms | — | backlog |
@@ -87,10 +87,13 @@ input over an ordered datachannel. Full architecture:
 
 ## 3. Verification status
 
-- **96 automated checks** (`cd tests && ./run_all.sh`) — all green on the
+- **113 automated checks** (`cd tests && ./run_all.sh`) — all green on the
   current HEAD in the dev sandbox (Python 3.11, aiortc 1.15, aiohttp 3.13).
   `test_e2e.py` does a real WebRTC handshake; `test_tls.py` runs the same
-  stack over https/wss with a pinned self-signed cert.
+  stack over https/wss with a pinned self-signed cert; `test_turn.py`
+  verifies coturn REST credentials + the client merge rules. Real-coturn
+  verification (an actual relayed session) needs a public VPS — user side,
+  the guide covers it.
 - **Sandbox limits:** no GUI, no real screen to capture — `--test-pattern`
   and unit tests cover everything headless. Real-machine validation
   (macOS/Windows) is on the user's side; guides in `docs/`.
