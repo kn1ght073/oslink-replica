@@ -85,6 +85,9 @@ FIXTURES = [
     {"type": "bye", "seq": 99},
     {"type": "touch", "seq": 2, "timeUs": 1730000000000000, "pointers": [
         {"id": 3, "x": 0.5, "y": 0.5, "phase": "move", "button": "left"}]},
+    {"type": "pad", "seq": 11, "buttons": 36864, "lt": 10, "rt": 255,
+     "lx": -32768, "ly": 16384, "rx": 0, "ry": -1, "device": 2},
+    {"type": "pad", "seq": 12, "buttons": 0},
 ]
 
 
@@ -112,6 +115,10 @@ def norm(d):
         d.setdefault("x", 0.0)
         d.setdefault("y", 0.0)
         d.setdefault("visible", False)
+    elif d["type"] == "pad":               # _dec_pad fills neutral defaults
+        for k, v in (("buttons", 0), ("lt", 0), ("rt", 0), ("lx", 0),
+                     ("ly", 0), ("rx", 0), ("ry", 0), ("device", 0)):
+            d.setdefault(k, v)
     if d.get("seq") == 0:                   # proto3 omits seq 0
         d.pop("seq", None)
     return d
@@ -139,7 +146,9 @@ for i, m in enumerate(FIXTURES):
                            "text", "w", "h", "fps", "dpi", "rotation",
                            "deviceId", "deviceName", "screenW", "screenH",
                            "mw", "bw", "appliedSeq", "missing",
-                           "inputLagMs", "visible")}
+                           "inputLagMs", "visible",
+                           "buttons", "lt", "rt", "lx", "ly", "rx", "ry",
+                           "device")}
         ok = d is not None and norm(d) == norm(expect)
         stable = rcpb.decode_msg(rcpb.encode_msg(d)) == d
         check(f"roundtrip[{i}] {m['type']}", ok and stable,

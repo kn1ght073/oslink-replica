@@ -199,9 +199,10 @@ Controls on the phone:
 
 ## 4. The test checklist — operations on all 3 devices
 
-Run the stages in order; each builds on the previous. Expected results are
-in *italics*. Tick them off as you go — this doubles as your soak-test
-report.
+Stages A–F cover the core; G adds multi-view rooms (#16a) and H adds the
+gamepad (#16b). Do them in order where possible — each builds on the
+previous. Expected results are in *italics*. Tick them off as you go —
+this doubles as your soak-test report.
 
 ### Stage A — pipeline smoke (Windows only, 2 min)
 
@@ -290,6 +291,46 @@ screen capture (so agent CPU grows per viewer, capture doesn't).
 | G4 | Close the phone tab while the Mac keeps playing | *Mac's video keeps flowing (`viewer … gone — 1 watching`); the shared capture stops only when the last viewer leaves* |
 | G5 | Connect a second Mac (or a new tab) and send 100+ rapid touches from two controllers at once | *Each controller's `input_ack` reports **its own** seq 100 — the two seq spaces never mix (agent-verified by `tests/test_multiview.py`)* |
 
+### Stage H — gamepad (task #16b, 10 min)
+
+Wire a Bluetooth/USB gamepad to a **controller** device — the pad is
+mapped **on the agent**, so this works from the Mac browser, the phone
+browser, or both at once. The wire format is the same XInput snapshot the
+original app carries (`VirtualPadKeyEventReq`): bitmap + 2 triggers +
+2 sticks.
+
+**Important browser quirk:** Chrome/Safari only *expose* a gamepad after
+you **press any button on it once** (anti-fingerprinting). Press A first,
+watch the header — the `pad: N` tag flips on when the browser sees it.
+iOS Safari does **not** support the Gamepad API at all; use the Mac or
+an Android phone for this stage.
+
+The agent picks the mapping itself (`--pad-profile`, default `auto`):
+`android` when running with `--ldplayer` (buttons → Android
+`KEYCODE_BUTTON_*` via ADB, so the guest/games see a controller), and
+`desktop` otherwise (buttons → Windows keys, a generic WASD layout:
+sticks+dpad → WASD/arrows, A → Space, B → Esc, LB/RB → Q/E, LT/RT → Z/C,
+Back → Tab, Start → P).
+
+| # | Operation | Expected |
+|---|---|---|
+| H1 | Connect the pad to the Mac (BT), open the controller page, press any pad button | *Header shows `pad: 1`; agent console stays quiet (no error)* |
+| H2 | Desktop agent (no `--ldplayer`): open Notepad remotely, press A then release | *One space appears in Notepad — exactly one per press, no auto-repeat while held* |
+| H3 | Hold the left stick up (or D-Up), then circle it | *A single `W` press-and-hold: key goes down once, stays down, releases only when the stick drops below the release threshold — no chatter at the diagonal crossings* |
+| H4 | Squeeze the right trigger slowly, hold at half, release | *`C` fires once when passing ~25% and releases when you let go below ~12% — no machine-gun `C`s at a half-squeeze* |
+| H5 | LDPlayer agent (`--ldplayer`): press A/B/X/Y + dpad inside a game | *The guest receives Android BUTTON_A/B/X/Y and DPAD events (games that show controller icons light up)* |
+| H6 | Press Esc on the agent's own keyboard while pad keys are held | *Independent planes — pad and keyboard don't interfere* |
+| H7 | Unplug/turn off the pad mid-hold (buttons held down) | *Agent releases every held key within a moment (`pad unplugged` path); nothing stays stuck* |
+| H8 | Toggle `control: off` while holding a stick | *Same release — view-only mode zeroes the pad state; toggling back on re-sends on the next change* |
+| H9 | Two viewers, one pad each (or one pad + one keyboard) | *Both inject (last-writer-wins, like Stage G); a viewer leaving releases only ITS held pad keys* |
+
+*Notes:* the desktop table is a starting point — it lives in
+`controlled/gamepad.py` (`DESKTOP_TABLE`), one dict, edit and restart the
+agent. Sticks/triggers are mapped to keys via thresholds (no analog
+passthrough): `input keyevent` has no analog axis, and SendInput has no
+gamepad HID injection — both are documented limitations, same as the
+original's keyboard-mapping feature in LDPlayer's own keymap tool.
+
 ### Quality knobs to experiment with (any stage)
 
 * Agent side: `--fps 60 --bitrate 6000` (smooth), or `--max-width 1280
@@ -336,6 +377,8 @@ become fix-list items.
 | Behavior | Why it's expected |
 |---|---|
 | Two controllers typing at once interleave | multi-view input is last-writer-wins by design (#16a) — coordinate like two people at one keyboard |
+| Gamepad sticks/triggers feel digital, not analog | they're mapped through thresholds onto keys — `input keyevent` has no analog axis and SendInput can't create a gamepad HID (documented in Stage H) |
+| Pad invisible until a button is pressed | browser anti-fingerprinting — the page can only see pads after one interaction; iOS Safari has no Gamepad API at all |
 | Agent CPU rises with each connected viewer | every viewer is its own encoder; capture is shared — close viewers you're not using |
 | UAC prompt can't be clicked | Windows Secure Desktop blocks all injection (same as TeamViewer) |
 | No right-click/hover in LDPlayer mode | a touchscreen has neither — by design |

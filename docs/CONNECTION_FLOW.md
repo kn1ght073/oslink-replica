@@ -194,6 +194,17 @@ size and far cheaper to encode/decode at 60 Hz. Both sides accept both
 formats on every message, so old agents/controllers negotiate down to JSON
 transparently. `tests/test_proto.py` proves the two codecs byte-identical.
 
+**Gamepads** ride the same channel as `GAMEPAD` messages — one XInput
+snapshot (button bitmap + two analog triggers + four thumb axes), the same
+shape as the original's `VirtualPadKeyEventReq`. The browser quantizes
+(1/32 stick steps, 16 trigger steps) and sends **only on state change**,
+so a still pad costs nothing. The agent diffs snapshots per pad and injects
+only transitions; sticks and triggers pass through Schmitt triggers into
+the key plane (android `KEYCODE_BUTTON_*`/DPAD in LDPlayer mode, a WASD
+table on the desktop — `controlled/gamepad.py`, `--pad-profile`). A pad
+that vanishes (or a controller that disconnects mid-hold) has its keys
+released immediately — nothing sticks.
+
 ### 2.4 LDPlayer access in the replica
 
 `--ldplayer` reproduces the original's emulator profile with the same

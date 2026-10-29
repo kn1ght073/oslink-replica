@@ -105,6 +105,18 @@ except ImportError:
         def prefer_h265(pc):  # type: ignore[misc]
             return False
 
+# Gamepad mapping (task #16b) — XInput snapshots from the control channel
+# become local key events (android profile via the ADB path in --ldplayer
+# mode, desktop profile through the normal key injector). Stdlib-only.
+try:
+    from gamepad import GamepadMapper
+except ImportError:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    try:
+        from gamepad import GamepadMapper
+    except ImportError:
+        GamepadMapper = None
+
 # ───────────────────────── input injection ─────────────────────────────
 # Windows VK codes match the LDMessage.KeyEvent mapping (they ARE Windows
 # virtual-key codes in the original protocol too).
@@ -718,12 +730,19 @@ class InputHandler:
     sends "left"/"middle"/"right" and "none" for hover moves.
     """
 
-    def __init__(self, injector: Injector, touch=None):
+    def __init__(self, injector: Injector, touch=None, pad_profile="auto"):
         self.inj = injector
         self.touch = touch        # LDPlayer/Android touch injector, if any
         self.last_seq = -1
         self.missing = []
         self.count = 0
+        # gamepad snapshots -> local key events (task #16b); profile is
+        # picked by the agent's --pad-profile (auto: android with --ldplayer,
+        # desktop otherwise). None only if gamepad.py is missing.
+        self.pad = None
+        if GamepadMapper is not None:
+            self.pad = GamepadMapper(inj=injector, touch=touch,
+                                     profile=pad_profile)
 
     def handle(self, raw: str):
         """Returns a list of reply messages (possibly empty)."""
@@ -787,6 +806,11 @@ class InputHandler:
                 self.touch.text(m.get("text", ""))
             else:
                 self.inj.text(m.get("text", ""))
+        elif t == "pad":
+            # gamepad snapshot (task #16b) — XInput bitmap + triggers +
+            # thumbs; the mapper diffs and injects transitions only
+            if self.pad is not None:
+                self.pad.apply(m)
         elif t == "hello":
             w = getattr(self.inj, "w", 0) or 1920
             h = getattr(self.inj, "h", 0) or 1080
@@ -911,7 +935,9 @@ class AgentSession:
         # ONE persistent handler per viewer — its seq bookkeeping drives
         # the input_ack / missing-list feedback (like MultiTouchRsp), in
         # that viewer's own seq space.
-        v.input_handler = InputHandler(self.injector, touch=self.touch)
+        v.input_handler = InputHandler(
+            self.injector, touch=self.touch,
+            pad_profile=getattr(self.args, "pad_profile", "auto") or "auto")
         v.bitrate = self.bitrate
         pc.addTrack(v.track)
 
@@ -1018,6 +1044,13 @@ class AgentSession:
         v = self.viewers.pop(pid, None)
         if v is None:
             return
+        # a controller that vanishes mid-hold must not leave its gamepad
+        # keys stuck down on the machine — release everything it held
+        if v.input_handler is not None and v.input_handler.pad is not None:
+            try:
+                v.input_handler.pad.zero_all()
+            except Exception:  # noqa: BLE001
+                pass
         if v.pc is not None:
             try:
                 await v.pc.close()
@@ -1307,6 +1340,13 @@ if __name__ == "__main__":
                          "on HEVC-capable hardware) — otherwise H.264")
     ap.add_argument("--test-pattern", action="store_true",
                     help="synthetic video source (no screen/permissions needed)")
+    ap.add_argument("--pad-profile", choices=["auto", "android", "desktop"],
+                    default="auto",
+                    help="gamepad mapping table (task #16b): android = ADB "
+                         "KEYCODE_BUTTON_* into the LDPlayer guest (default "
+                         "with --ldplayer), desktop = Windows VK keys via the "
+                         "normal injector (default otherwise), auto = pick by "
+                         "input mode")
     args = ap.parse_args()
     args.stun = [u for u in (args.stun or ["stun:stun.l.google.com:19302"])
                  if u != "none"]

@@ -155,6 +155,12 @@ oslink-replica/
   On a Mac, `⌘→Ctrl` (on by default) sends Command as Ctrl — ⌘C, ⌘V etc.
   work as Ctrl+C, Ctrl+V remotely. Modifier buttons (WIN/CTRL/ALT) are
   *sticky*: press one, then click, to ctrl+click.
+- **Gamepad** — pair a Bluetooth/USB pad, press any button once (browser
+  anti-fingerprinting), and it streams the same XInput snapshot the
+  original protocol uses. The agent maps it (`--pad-profile`): Android
+  `KEYCODE_BUTTON_*` into LDPlayer, or a WASD-style key layout on the
+  desktop. Held keys are released automatically when the pad vanishes
+  or you toggle `control: off` (see `controlled/gamepad.py`).
 - **Status** — the header shows resolution, fps, bitrate, RTT, P2P/TURN and
   the last `input_ack` sequence — the same feedback loop the original app
   uses (`MultiTouchRsp` every 100 events).
@@ -306,7 +312,9 @@ the same flow a browser performs.
   automatically; `--ice-server` for manual overrides). Remaining: running
   coturn on your own VPS is on you (that's the guide).
 - Replace the JSON control channel with `proto/remotecontrol.proto` messages
-- Add H.265 + ROI quality regions, gamepad mapping, multi-view rooms
+- ~~Add H.265 + gamepad mapping + multi-view rooms~~ — **done**: H.265
+  (`--codec h265`), gamepads (Stage H of the test guide), multi-view rooms
+  (Stage G). Remaining: ROI quality regions
 
 ## Authorized use
 

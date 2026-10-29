@@ -46,6 +46,8 @@
   #pill.warn{color:var(--warn);border-color:rgba(240,180,41,.4)}
   #pill.err{color:var(--err);border-color:rgba(239,68,68,.4)}
   #stats{font:11px var(--mono);color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
+  #padTag{font:11px var(--mono);color:var(--dim);white-space:nowrap}
+  #padTag.on{color:var(--accent)}
   button{
     background:#182230;color:var(--text);border:1px solid var(--line);border-radius:6px;
     padding:5px 10px;font-size:12px;cursor:pointer;white-space:nowrap;
@@ -87,6 +89,7 @@
   <div class="brand">OSLink <small>replica · web controller</small></div>
   <div id="pill" aria-live="polite">idle</div>
   <div id="stats" aria-live="polite">no stream</div>
+  <span id="padTag" title="Gamepads — browsers only expose a pad after you press any button on it (anti-fingerprinting). The agent maps it with --pad-profile (android keys in --ldplayer mode, WASD-style keys otherwise)">pad: 0</span>
   <button id="grabBtn" title="Send your keyboard to the remote machine (toggle)">⌨ grab: off</button>
   <button id="cmdBtn" title="Send Command (⌘) as Ctrl to the remote machine">⌘→Ctrl: off</button>
   <button id="fsBtn" title="Fullscreen">⛶ full</button>
@@ -120,7 +123,7 @@
   <button id="viewBtn" title="Disable input injection (view only)">🖱 control: on</button>
   <input id="txt" placeholder="type text → Enter sends to remote…" spellcheck="false">
   <div id="evcount">events 0</div>
-  <div class="hint">click = left · right-click = right · drag = drag · wheel/trackpad scrolls · ⌨ grab sends your keyboard (incl. shortcuts)</div>
+  <div class="hint">click = left · right-click = right · drag = drag · wheel/trackpad scrolls · ⌨ grab sends your keyboard (incl. shortcuts) · 🎮 gamepads: press a button on the pad once, then it streams (agent --pad-profile picks the mapping)</div>
 </footer>
 
 <script>
@@ -177,7 +180,7 @@ if (S.cmdAsCtrl) { $('cmdBtn').classList.add('on'); $('cmdBtn').textContent = '�
 // releases into presses.
 const RC_TYPE = {hello: 0, hello_ack: 1, heartbeat: 2, heartbeat_ack: 3, bye: 4,
   screen_meta: 10, cursor: 11, touch: 20, wheel: 21, key: 22, text: 23,
-  clipboard_set: 24, clipboard_req: 25, clipboard: 26, input_ack: 30};
+  clipboard_set: 24, clipboard_req: 25, clipboard: 26, pad: 27, input_ack: 30};
 const RC_TYPE_NAME = {}; for (const k in RC_TYPE) RC_TYPE_NAME[RC_TYPE[k]] = k;
 const RC_PHASE = {down: 0, move: 1, up: 2, cancel: 3};
 const RC_PHASE_NAME = ['down', 'move', 'up', 'cancel'];
@@ -186,7 +189,7 @@ const RC_BUTTON_NAME = ['left', 'middle', 'right', 'none'];
 // body field no per type (absent = no body on the wire, like rcpb.py)
 const RC_HAS_BODY = {hello: 10, screen_meta: 11, cursor: 12, touch: 20,
   wheel: 21, key: 22, text: 23, clipboard_set: 24, clipboard: 24,
-  input_ack: 30};
+  pad: 25, input_ack: 30};
 
 function rcVarint(n) {
   n = Math.floor(Number(n));
@@ -235,6 +238,9 @@ function rcW(a) {
       const b = Array.from(new TextEncoder().encode(s));
       a.push(...rcVarint(f * 8 + 2), ...rcVarint(b.length), ...b); } },
     ld(f, b) { a.push(...rcVarint(f * 8 + 2), ...rcVarint(b.length), ...b); },
+    z(f, v) { v = Math.floor(Number(v) || 0);             // sint32, skip 0
+      const zz = ((v << 1) ^ (v >> 31)) >>> 0;            // zigzag
+      if (zz) a.push(...rcVarint(f * 8), ...rcVarint(zz)); },
   };
 }
 
@@ -281,6 +287,13 @@ function rcEncode(d) {                      // internal dict -> rc.Msg bytes
       b.v(1, d.vk);
       b.va(2, d.down ? 1 : 0);              // ALWAYS on the wire
       if (d.unicode) b.v(3, 1);
+      break;
+    case 'pad':                            // XInput snapshot (task #16b)
+      b.v(1, d.buttons);
+      b.v(2, d.lt); b.v(3, d.rt);
+      b.z(4, d.lx); b.z(5, d.ly);           // sint32 zigzag thumbs
+      b.z(6, d.rx); b.z(7, d.ry);
+      b.v(8, d.device);
       break;
     case 'text': case 'clipboard_set': case 'clipboard':
       b.str(1, d.text);
@@ -395,6 +408,21 @@ function rcDecBody(f, u8) {                 // body bytes -> dict (mirrors rcpb)
         if (ff === 1 && wt === 2) return {text: rcUtf8.decode(v)};
       }
       return {};
+    case 25:                                // Gamepad (defaults = neutral)
+      Object.assign(m, {buttons: 0, lt: 0, rt: 0,
+        lx: 0, ly: 0, rx: 0, ry: 0, device: 0});
+      for (const [ff, wt, v] of rcFields(u8)) {
+        if (wt !== 0) continue;
+        if (ff === 1) m.buttons = v & 0xFFFF;
+        else if (ff === 2) m.lt = v;
+        else if (ff === 3) m.rt = v;
+        else if (ff === 4) m.lx = (v >>> 1) ^ -(v & 1);   // unzigzag
+        else if (ff === 5) m.ly = (v >>> 1) ^ -(v & 1);
+        else if (ff === 6) m.rx = (v >>> 1) ^ -(v & 1);
+        else if (ff === 7) m.ry = (v >>> 1) ^ -(v & 1);
+        else if (ff === 8) m.device = v;
+      }
+      return m;
     case 30:                                // InputAck
       for (const [ff, wt, v] of rcFields(u8)) {
         if (ff === 1 && wt === 0) m.appliedSeq = v;
@@ -425,7 +453,8 @@ function rcDecode(data) {                   // rc.Msg bytes -> dict (null if bad
       else if (f === 2 && wt === 0) { r = rcReadVarint(u8, i); d.seq = r[0]; i = r[1]; }
       else if (f === 3 && wt === 0) { r = rcReadVarint(u8, i); d.timeUs = r[0]; i = r[1]; }
       else if (wt === 2 && (f === 10 || f === 11 || f === 12 || f === 20 ||
-                            f === 21 || f === 22 || f === 23 || f === 24 || f === 30)) {
+                            f === 21 || f === 22 || f === 23 || f === 24 ||
+                            f === 25 || f === 30)) {
         r = rcReadVarint(u8, i); const len = r[0]; i = r[1];   // past the length
         body = u8.subarray(i, i + len); bodyF = f; i += len;
       }
@@ -714,6 +743,94 @@ stage.addEventListener('wheel', e => {
   }
 }, {passive: false});
 
+// ── gamepad (task #16b) ─────────────────────────────────────────────
+// Browser Gamepad API -> XInput snapshot ({"type":"pad"}) over the control
+// channel — the same shape as the original's VirtualPadKeyEventReq. Snap-
+// shots are QUANTIZED and sent only on state CHANGE, so a 60 Hz poll
+// costs nothing while the pad sits still. Note: browsers only expose a
+// pad after you press any button on it once (anti-fingerprinting) —
+// that's normal, the "pad: N" tag in the header flips on when detected.
+const PAD = {pads: new Map(), raf: 0, last: ''};
+
+// standard-mapping button index -> XInput bit (null = guide/none)
+const PAD_BITS = [0x1000, 0x2000, 0x4000, 0x8000, 0x0100, 0x0200, null, null,
+                  0x0020, 0x0010, 0x0040, 0x0080,
+                  0x0001, 0x0002, 0x0004, 0x0008, null];
+
+function padQuantize(gp) {
+  const bits = gp.buttons.reduce(
+    (acc, b, i) => acc | (PAD_BITS[i] != null && (b.value || 0) >= 0.5
+      ? PAD_BITS[i] : 0), 0);
+  const trig = i => Math.round((((gp.buttons[i] && gp.buttons[i].value) || 0)
+    * 255) / 16) * 16;                      // 16 trigger steps
+  const ax = i => {                          // 1/32 stick steps
+    const v = (gp.axes[i] != null ? gp.axes[i] : 0) || 0;
+    return Math.max(-1, Math.min(1, Math.round(v * 32) / 32));
+  };
+  return {
+    buttons: bits,
+    lt: trig(6), rt: trig(7),
+    lx: Math.round(ax(0) * 32767),
+    ly: Math.round(-ax(1) * 32767),          // browser Y down -> XInput Y up
+    rx: Math.round(ax(2) * 32767),
+    ry: Math.round(-ax(3) * 32767),
+    device: gp.index,
+  };
+}
+
+function padFrame(st, device) {
+  return {type: 'pad', seq: nextSeq(), ...st, device};
+}
+
+function padZero(device) {                    // release everything on that pad
+  PAD.last = '';
+  send({type: 'pad', seq: nextSeq(), buttons: 0, lt: 0, rt: 0,
+        lx: 0, ly: 0, rx: 0, ry: 0, device});
+}
+
+function padLoop() {
+  PAD.raf = requestAnimationFrame(padLoop);
+  if (!S.dc || S.dc.readyState !== 'open' || S.viewOnly) return;
+  const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+  const key = [], frames = [];
+  for (const gp of pads) {
+    if (!gp || !PAD.pads.has(gp.index)) continue;
+    const st = padQuantize(gp);
+    key.push(st.buttons, st.lt, st.rt, st.lx, st.ly, st.rx, st.ry, gp.index);
+    frames.push({st, device: gp.index});
+  }
+  const k = key.join(',');
+  if (k && k !== PAD.last) {                  // state changed -> send it
+    PAD.last = k;
+    for (const f of frames) send(padFrame(f.st, f.device));
+  }
+}
+
+function padStart() {
+  if (!PAD.raf && PAD.pads.size) PAD.raf = requestAnimationFrame(padLoop);
+}
+
+function padUpdateTag() {
+  const tag = $('padTag');
+  tag.textContent = 'pad: ' + PAD.pads.size;
+  tag.classList.toggle('on', PAD.pads.size > 0);
+}
+
+window.addEventListener('gamepadconnected', e => {
+  PAD.pads.set(e.gamepad.index, e.gamepad.id);
+  if (e.gamepad.mapping !== 'standard')
+    console.warn('pad ' + e.gamepad.id + ' is non-standard; mapping by index');
+  PAD.last = '';                              // force a fresh snapshot
+  padStart();
+  padUpdateTag();
+});
+
+window.addEventListener('gamepaddisconnected', e => {
+  PAD.pads.delete(e.gamepad.index);
+  padZero(e.gamepad.index);                   // unstick agent-side keys
+  padUpdateTag();
+});
+
 // keyboard — Windows VK codes, same mapping as the original's KeyEvent
 const VK = {};
 for (let i = 0; i < 10; i++) VK['Digit' + i] = 0x30 + i;
@@ -833,6 +950,8 @@ $('viewBtn').addEventListener('click', () => {
   S.viewOnly = !S.viewOnly;
   $('viewBtn').textContent = '🖱 control: ' + (S.viewOnly ? 'off' : 'on');
   $('viewBtn').classList.toggle('on', S.viewOnly);
+  if (S.viewOnly)                      // input off -> unstick pad keys too
+    for (const idx of PAD.pads.keys()) padZero(idx);
 });
 $('fsBtn').addEventListener('click', () => {
   if (document.fullscreenElement) document.exitFullscreen();

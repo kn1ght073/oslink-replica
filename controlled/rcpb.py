@@ -44,6 +44,7 @@ TYPES = {
     "screen_meta": 10, "cursor": 11,
     "touch": 20, "wheel": 21, "key": 22, "text": 23,
     "clipboard_set": 24, "clipboard_req": 25, "clipboard": 26,
+    "pad": 27,
     "input_ack": 30,
 }
 MsgTypes = {v: k for k, v in TYPES.items()}
@@ -56,8 +57,8 @@ ButtonNames = {v: k for k, v in BUTTONS.items()}
 
 # envelope field numbers (proto.Msg)
 F_TYPE, F_SEQ, F_TIMEUS = 1, 2, 3
-F_HELLO, F_SMETA, F_CURSOR, F_TOUCH, F_WHEEL, F_KEY, F_TEXT, F_CLIP, F_ACK = \
-    10, 11, 12, 20, 21, 22, 23, 24, 30
+F_HELLO, F_SMETA, F_CURSOR, F_TOUCH, F_WHEEL, F_KEY, F_TEXT, F_CLIP, \
+    F_PAD, F_ACK = 10, 11, 12, 20, 21, 22, 23, 24, 25, 30
 
 
 # ───────────────────────── encode primitives ──────────────────────────
@@ -92,6 +93,25 @@ def _w_vint_always(buf: bytearray, field: int, val: int):
     and InputHandler's m.get("down", True) would turn key releases into
     presses."""
     buf += _tag(field, 0) + _varint(val)
+
+
+def _zigzag32(n: int) -> int:
+    """sint32 wire encoding: 0->0, -1->1, 1->2, -32768->65535."""
+    n = int(n)
+    if not -0x80000000 <= n <= 0x7FFFFFFF:
+        n = max(-0x80000000, min(0x7FFFFFFF, n))  # clamp like XInput SHORTs
+    return ((n << 1) ^ (n >> 31)) & 0xFFFFFFFF
+
+
+def _unzigzag32(v: int) -> int:
+    return (int(v) >> 1) ^ -(int(v) & 1)
+
+
+def _w_zint(buf: bytearray, field: int, val: int):
+    """sint32 field (zigzag varint); proto3: skip 0 (neutral stick)."""
+    z = _zigzag32(val)
+    if z:
+        buf += _tag(field, 0) + _varint(z)
 
 
 def _w_f64(buf: bytearray, field: int, val: float):
@@ -201,6 +221,20 @@ def _enc_ack(m: dict) -> bytes:
     return bytes(b)
 
 
+def _enc_pad(m: dict) -> bytes:
+    # XINPUT_GAMEPAD snapshot (see Gamepad in remotecontrol.proto)
+    b = bytearray()
+    _w_vint(b, 1, int(m.get("buttons", 0) or 0) & 0xFFFF)
+    _w_vint(b, 2, max(0, min(255, int(m.get("lt", 0) or 0))))
+    _w_vint(b, 3, max(0, min(255, int(m.get("rt", 0) or 0))))
+    _w_zint(b, 4, int(m.get("lx", 0) or 0))
+    _w_zint(b, 5, int(m.get("ly", 0) or 0))
+    _w_zint(b, 6, int(m.get("rx", 0) or 0))
+    _w_zint(b, 7, int(m.get("ry", 0) or 0))
+    _w_vint(b, 8, int(m.get("device", 0) or 0))
+    return bytes(b)
+
+
 _ENCODERS = {
     "hello": (F_HELLO, _enc_hello), "hello_ack": None, "heartbeat": None,
     "heartbeat_ack": None, "bye": None,
@@ -209,6 +243,7 @@ _ENCODERS = {
     "key": (F_KEY, _enc_key), "text": (F_TEXT, _enc_text),
     "clipboard_set": (F_CLIP, _enc_text), "clipboard_req": None,
     "clipboard": (F_CLIP, _enc_text),
+    "pad": (F_PAD, _enc_pad),
     "input_ack": (F_ACK, _enc_ack),
 }
 
@@ -415,10 +450,36 @@ def _unpack_packed(v: bytes):
         yield val
 
 
+def _dec_pad(v: bytes) -> dict:
+    # defaults = neutral pad (all buttons up, sticks centered)
+    m: dict = {"buttons": 0, "lt": 0, "rt": 0,
+               "lx": 0, "ly": 0, "rx": 0, "ry": 0, "device": 0}
+    for f, w, val in _iter_fields(memoryview(v)):
+        if w != 0:
+            continue
+        if f == 1:
+            m["buttons"] = val & 0xFFFF
+        elif f == 2:
+            m["lt"] = val
+        elif f == 3:
+            m["rt"] = val
+        elif f == 4:
+            m["lx"] = _unzigzag32(val)
+        elif f == 5:
+            m["ly"] = _unzigzag32(val)
+        elif f == 6:
+            m["rx"] = _unzigzag32(val)
+        elif f == 7:
+            m["ry"] = _unzigzag32(val)
+        elif f == 8:
+            m["device"] = val
+    return m
+
+
 _DECODERS = {
     F_HELLO: _dec_hello, F_SMETA: _dec_smeta, F_CURSOR: _dec_cursor,
     F_TOUCH: _dec_touch, F_WHEEL: _dec_wheel, F_KEY: _dec_key,
-    F_TEXT: _dec_text, F_CLIP: _dec_text, F_ACK: _dec_ack,
+    F_TEXT: _dec_text, F_CLIP: _dec_text, F_PAD: _dec_pad, F_ACK: _dec_ack,
 }
 
 
