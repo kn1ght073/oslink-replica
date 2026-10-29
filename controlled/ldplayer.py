@@ -103,18 +103,21 @@ def parse_getevent_pl(text: str):
     Returns a list of dicts:
       {"path": "/dev/input/event5", "btn_touch": True, "slot": True,
        "tracking_id": True, "abs": {"x": (min,max), "y": (min,max), ...}}
-    Blocks look like (Android 7/9):
-        add device: /dev/input/event5
+    Blocks look like (real AOSP getevent.c format — note the INDEX after
+    "add device", which older revisions of this parser missed):
+        add device 1: /dev/input/event5
           name:     "sec_touchscreen"
           events:
             KEY (0001): BTN_TOUCH
             ABS (0003): ABS_MT_POSITION_X  : value 0, min 0, max 1079 ...
                          ABS_MT_POSITION_Y  : value 0, min 0, max 2339 ...
+    Some builds/translations print the index-less "add device:" variant;
+    both are accepted.
     """
     devices = []
     cur = None
     for line in text.splitlines():
-        m = re.match(r"\s*add device:\s+(\S+)", line)
+        m = re.match(r"\s*add device(?:\s+\d+)?\s*:\s*(\S+)", line)
         if m:
             cur = {"path": m.group(1), "btn_touch": False, "slot": False,
                    "tracking_id": False, "abs": {}}
@@ -357,14 +360,17 @@ class AdbEvdevTouch:
                 f"… (+{len(raw) - 3000} chars)"
             log.warning("getevent -pl raw output (paste this in a bug "
                         "report):\n%s", shown or "<EMPTY>")
-            n = len([l for l in out.splitlines() if "add device:" in l])
+            n = len(re.findall(r"\s*add device(?:\s+\d+)?\s*:\s*\S+", out))
             if n == 0:
                 hint = ("adb shell returned no device list — is the guest "
                         "fully booted? Check:  adb -s %s shell getevent -pl"
                         % self.adb.addr)
             else:
                 hint = ("%d input device(s) listed but none report "
-                        "ABS_MT_POSITION_X/Y — capture and report:  "
+                        "ABS_MT_POSITION_X/Y (LDPlayer guests often expose "
+                        "no multi-touch device at all) — multi-touch is then "
+                        "impossible over evdev; 'input tap' (adb) or win32 "
+                        "window-message input still work. Full list:  "
                         "adb -s %s shell getevent -pl"
                         % (n, self.adb.addr))
             raise RuntimeError("no multi-touch input device found (%s)"
