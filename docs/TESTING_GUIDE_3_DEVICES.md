@@ -248,6 +248,7 @@ Stop the desktop agent; start LDPlayer, then the `--ldplayer` agent (§1.6):
 | D2 | Phone connected → Mac taps Connect again | *Control flips back to the Mac* |
 | D3 | Ctrl+C the agent, restart it | *Browser reconnects by itself when the agent rejoins the room* |
 | D4 | Close the phone tab, reopen the bookmark | *Back in control within seconds* |
+| D5 | (optional) Start the agent with `--token wrong` | *Rejected (`bad token`) — proves the room gate works* |
 
 ### Stage E — relay test on your Windows machine (the paused S1 task)
 
@@ -297,3 +298,50 @@ the paused task.
 | Taps feel offset (LDPlayer) | Running `--input adb*` without window crop → use `--ldplayer` or add `--window LDPlayer` |
 | Video stutters | Lower `--fps`/`--bitrate` on the agent, or `?w=960&bw=1200` in the controller URL |
 | UAC prompt freezes control | Expected — Secure Desktop blocks injection during elevation |
+
+## 6. What to note down (results template)
+
+For each stage, jot a line — this doubles as your soak-test report:
+
+```
+Device: Mac M1 / Safari 18 · Phone: Pixel 7 / Chrome 130 · PC: <cpu/gpu>
+Stage B: fps HUD ~28-31, tap lag feels <100 ms, drag smooth
+Stage C: pinch works in Maps; portrait letterbox correct
+Odd: text bar dropped the first character once after reconnect
+Stage D: handover replaces cleanly; server restart took ~40 s to rejoin
+Stage E: mini_turn 42/42 green; phone pill still host/srflx on LAN
+```
+
+Failures + the exact stage/item number are gold — paste them back and they
+become fix-list items.
+
+## 7. Known limitations — do NOT report these as bugs
+
+| Behavior | Why it's expected |
+|---|---|
+| Second controller kicks the first | one-session design (backlog #16 multi-view) |
+| UAC prompt can't be clicked | Windows Secure Desktop blocks all injection (same as TeamViewer) |
+| No right-click/hover in LDPlayer mode | a touchscreen has neither — by design |
+| Phone on mobile data can't reach `192.168.x.x` | private LAN address — needs TURN/port-forward (Stage F) |
+| ~40–60 s gap after server restart | agent's reconnect backoff |
+| Video pauses when the emulator window is minimized | Windows stops painting minimized windows — keep it visible/restored |
+
+## 8. Quick command reference
+
+```bat
+:: server (terminal 1)                     agent (terminal 2)
+cd server                                  cd controlled
+py signaling_server.py                     py agent.py --server ws://localhost:8443 --room demo --ldplayer
+                                           :: desktop mode: same, no --ldplayer
+
+:: relay (terminal 3, Stage E — optional)
+py tools/mini_turn.py --port 3478 --static-auth-secret abc123secret
+
+:: quality / tuning on the agent
+py agent.py ... --ldplayer --fps 60 --bitrate 6000     :: smoother
+py agent.py ... --ldplayer --fps 15 --max-width 1280 --bitrate 1500   :: weak PC/link
+
+:: controller URL (Mac / phone / PC browser)
+http://<pc-ip>:8443/?room=demo            :: default quality
+http://<pc-ip>:8443/?room=demo&w=960&fps=30&bw=1500    :: light mode
+```
