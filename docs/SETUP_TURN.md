@@ -222,7 +222,7 @@ python3 tools/mini_turn.py --static-auth-secret "$SECRET" --external-ip 203.0.11
 ```
 
 Point `OSLINK_TURN_URLS` at it and the whole chain is exercisable end to
-end; `tests/test_mini_turn.py` (37 checks) proves at the protocol level
+end; `tests/test_mini_turn.py` (39 checks) proves at the protocol level
 that credentials minted by the signaling server authenticate, allocations
 succeed, and data actually flows *through the relay* — the acceptance
 test that "connection works" alone cannot provide (a green session with

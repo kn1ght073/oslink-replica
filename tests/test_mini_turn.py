@@ -246,6 +246,35 @@ async def main():
                 key=mt.integrity_key(USER, REALM, PASSWD))
             check("second allocate on same 5-tuple -> 437", error_code(resp) == 437)
 
+            # RFC 5389 retransmission: identical request bytes (same txid)
+            # must replay the ORIGINAL response, not reprocess (which would
+            # turn a retransmitted successful ALLOCATE into a bogus 437).
+            # Client still owns the allocation above -> delete it first so
+            # a fresh ALLOCATE can succeed.
+            rm = stun.Message(message_method=stun.Method.REFRESH,
+                              message_class=stun.Class.REQUEST)
+            rm.attributes["LIFETIME"] = 0
+            rm.attributes["USERNAME"] = USER
+            rm.attributes["REALM"] = REALM
+            rm.attributes["NONCE"] = fresh
+            await c.request(rm, key=key)
+            req1 = c.allocate_req(username=USER, nonce=fresh, lifetime=600)
+            resp_ok, _, _ = await c.request(req1, key=key)
+            check("re-allocate after delete succeeds",
+                  resp_ok.message_class == stun.Class.RESPONSE,
+                  str(resp_ok.attributes.get("ERROR-CODE")))
+            c.send(bytes(req1))                     # identical bytes again
+            deadline = time.time() + 2
+            while time.time() < deadline and req1.transaction_id not in c.responses:
+                await asyncio.sleep(0.01)
+            replay = c.responses.pop(req1.transaction_id, (None, None, None))[0]
+            check("retransmitted ALLOCATE replays original success",
+                  replay is not None and
+                  replay.message_class == stun.Class.RESPONSE and
+                  replay.attributes["XOR-RELAYED-ADDRESS"] ==
+                  resp_ok.attributes["XOR-RELAYED-ADDRESS"],
+                  str(replay.attributes.get("ERROR-CODE") if replay else "no reply"))
+
             # unsupported transport -> 442  (fresh client, no allocation)
         async with RawTurnClient(("127.0.0.1", SERVER_A_PORT)) as c:
             req = c.allocate_req(with_auth=False)

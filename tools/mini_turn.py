@@ -66,6 +66,8 @@ DEFAULT_LIFETIME = 600          # RFC 5766 default allocation lifetime
 PERMISSION_LIFETIME = 300       # RFC 5766 §8
 CHANNEL_LIFETIME = 600          # RFC 5766 §11
 NONCE_LIFETIME = 3600
+RESPONSE_CACHE_TTL = 40         # RFC 5389: replay responses for retransmits
+RESPONSE_CACHE_MAX = 1024
 
 ERROR_REASONS = {
     400: "Bad Request",
@@ -188,6 +190,10 @@ class MiniTurnServer:
         self.allocations: dict[tuple, Allocation] = {}       # client addr -> alloc
         self.used_relay_ports: set[int] = set()
         self.nonces: dict[bytes, float] = {}                 # nonce -> expiry
+        # RFC 5389 transaction cache: a retransmitted request (same txid,
+        # e.g. ALLOCATE reply lost on a lossy link) must get the original
+        # response replayed — not a fresh 437 from reprocessing.
+        self.response_cache: dict[bytes, tuple[float, bytes, tuple]] = {}
         self._reaper: asyncio.Task | None = None
         self._closing = False
 
@@ -252,6 +258,9 @@ class MiniTurnServer:
                     del alloc.channels[ch]
                     alloc.peer_to_channel.pop(peer, None)
         self.nonces = {n: exp for n, exp in self.nonces.items() if exp > now}
+        self.response_cache = {txid: entry
+                               for txid, entry in self.response_cache.items()
+                               if entry[0] > now}
 
     # ── packet ingress ───────────────────────────────────────────────────
     def handle_datagram(self, data: bytes, addr):
@@ -259,6 +268,13 @@ class MiniTurnServer:
         if len(data) >= 4 and (data[0] & 0xC0) == 0x40:
             self.handle_channel_data(data, addr)
             return
+        txid = data[8:20] if len(data) >= 20 else None
+        if txid is not None:
+            cached = self.response_cache.get(txid)
+            if cached is not None and cached[0] > time.time():
+                self.transport.sendto(cached[1], cached[2])    # replay
+                log.debug("replayed cached response for %s", txid.hex()[:8])
+                return
         try:
             msg = stun.parse_message(data)
         except ValueError as e:
@@ -537,8 +553,16 @@ class MiniTurnServer:
     def _send(self, msg: stun.Message, addr, key):
         if key is not None:
             msg.add_message_integrity(key)
-        if self.transport:
-            self.transport.sendto(bytes(msg), addr)
+        raw = bytes(msg)
+        if self.transport is None:
+            return
+        self.transport.sendto(raw, addr)
+        if msg.message_class in (stun.Class.RESPONSE, stun.Class.ERROR):
+            if len(self.response_cache) >= RESPONSE_CACHE_MAX:
+                oldest = min(self.response_cache, key=lambda t: self.response_cache[t][0])
+                del self.response_cache[oldest]
+            self.response_cache[msg.transaction_id] = (
+                time.time() + RESPONSE_CACHE_TTL, raw, addr)
 
 
 class _ServerProtocol(asyncio.DatagramProtocol):
