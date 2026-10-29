@@ -170,6 +170,7 @@ cd server && pip install aiohttp
 python3 signaling_server.py 8443              # 0.0.0.0 — LAN reachable
 python3 signaling_server.py 8443 --host 127.0.0.1   # localhost only
 OSLINK_TOKEN=secret python3 signaling_server.py     # override dev token
+python3 signaling_server.py --tls-cert cert.pem --tls-key key.pem   # https/wss
 ```
 
 **2. Controlled agent** (the machine being viewed):
@@ -180,6 +181,7 @@ pip install aiortc mss numpy av websockets pyautogui   # mac (pyautogui mac-only
 python3 agent.py --server ws://<host>:8443 --room demo --token changeme-dev-token
 # video knobs: --fps 30|60 --bitrate 4000 (kbps) --max-width 1920
 # LDPlayer on this PC: add --ldplayer (see docs/SETUP_LDPLAYER.md)
+# wss:// signaling: add --tls-ca cert.pem (pin a self-signed cert)
 ```
 
 Platform notes:
@@ -272,7 +274,9 @@ cd tests && ./run_all.sh
 # test_ldplayer.py   — 41 checks (getevent/wm parsing, evdev multi-touch stream,
 #                      gesture coalescing, ldconsole)
 # test_e2e.py        —  9 checks (server + agent + viewer, real WebRTC)
-#                     = 87 checks total
+# test_tls.py         —  9 checks (https/wss signaling, pinned self-signed
+#                      cert, bad-token + untrusted-client rejection)
+#                     = 96 checks total
 ```
 
 `test_e2e.py` spawns the real server and agent CLIs, streams the test
@@ -281,8 +285,10 @@ the same flow a browser performs.
 
 ## Production hardening (see PDF §12)
 
-- Serve signaling over `wss://` + real auth (the token is a dev stub;
-  the web page ships with the default token prefilled)
+- ~~Serve signaling over `wss://`~~ — **done**: `--tls-cert/--tls-key` on the
+  server, `--tls-ca` pinning on the agent (see the setup guides; verified by
+  `tests/test_tls.py`). What remains is a real certificate (Let's Encrypt
+  etc.) instead of self-signed, and rotating the token out of the repo default.
 - Deploy a TURN server (`coturn`) for NATs that block P2P; the stats pill
   shows P2P vs TURN
 - Replace the JSON control channel with `proto/remotecontrol.proto` messages

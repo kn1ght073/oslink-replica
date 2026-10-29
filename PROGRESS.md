@@ -5,7 +5,7 @@
 > done, what is next, and how to resume*. It is committed together with every
 > meaningful change, so the state survives resets.
 
-**Last updated:** 2026-10-29 09:20 UTC · HEAD at update: `81f5bf7`
+**Last updated:** 2026-10-29 09:35 UTC · HEAD at update: this commit
 
 ---
 
@@ -64,13 +64,13 @@ input over an ordered datachannel. Full architecture:
 | 8 | LDPlayer mode: ADB evdev multi-touch injection inside guest + window-cropped capture | `689bfe0` | `controlled/ldplayer.py`, `--ldplayer` |
 | 9 | Docs: end-to-end connection-flow deep-dive (original ↔ replica table) | `81f5bf7` | `docs/CONNECTION_FLOW.md` |
 | 10 | Docs: LDPlayer quickstart + macOS/Windows guide refresh | `81f5bf7` | `docs/SETUP_LDPLAYER.md` etc. |
-| 11 | Persistent task tracker (this file) + auto-commit cron procedure | this commit | `PROGRESS.md` |
+| 11 | Persistent task tracker (this file) + auto-commit cron procedure | `4fba366` | `PROGRESS.md` |
+| 12 | **wss/TLS signaling** — server `--tls-cert/--tls-key` (https+wss same port), agent `--tls-ca` pinning + `--tls-insecure`, constant-time token compare (hmac), TLS e2e test (9 checks: pinned/untrusted/bad-token/full WebRTC over wss) | this commit | suite now **96 checks** |
 
 ### 🔲 Next up (in priority order)
 
 | # | Task | Where | Status |
 |---|------|-------|--------|
-| 12 | **wss/TLS + real auth for signaling** — `--tls cert.pem key.pem`, token compare in constant time, optional Basic auth for the web page | `server/signaling_server.py` | not started |
 | 13 | **TURN deployment guide** — coturn config for NAT traversal, `turn:` credential plumbing in agent + web + Android | new `docs/SETUP_TURN.md` + `--ice-servers` flags | not started |
 | 14 | **Binary control channel** — implement `proto/remotecontrol.proto` (protobuf framing on the datachannel, keep JSON as v1 fallback) | `controlled/agent.py`, `web/index.html` | schema exists |
 | 15 | **H.265 option** — `--codec h265` where aiortc/av support it (bandwidth on constrained links) | `agent.py` | not started |
@@ -87,9 +87,10 @@ input over an ordered datachannel. Full architecture:
 
 ## 3. Verification status
 
-- **87 automated checks** (`cd tests && ./run_all.sh`) — all green at `81f5bf7`
-  on the dev sandbox (Python 3.11, aiortc 1.x). `test_e2e.py` does a real
-  WebRTC handshake (server + agent + viewer) with `--test-pattern`.
+- **96 automated checks** (`cd tests && ./run_all.sh`) — all green on the
+  current HEAD in the dev sandbox (Python 3.11, aiortc 1.15, aiohttp 3.13).
+  `test_e2e.py` does a real WebRTC handshake; `test_tls.py` runs the same
+  stack over https/wss with a pinned self-signed cert.
 - **Sandbox limits:** no GUI, no real screen to capture — `--test-pattern`
   and unit tests cover everything headless. Real-machine validation
   (macOS/Windows) is on the user's side; guides in `docs/`.
