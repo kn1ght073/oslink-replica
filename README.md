@@ -11,10 +11,11 @@ analysis and `docs/OSLINK_WINDOWS_ANALYSIS.md` for the Windows-exe study
 (how the Google-account pairing and the ZEGO session actually work).
 
 **Setup guides:** [macOS](docs/SETUP_MAC.md) · [Windows](docs/SETUP_WINDOWS.md) ·
-[Android controller](docs/SETUP_ANDROID.md)
+[Android controller](docs/SETUP_ANDROID.md) · **[LDPlayer mode](docs/SETUP_LDPLAYER.md)**
 
 **Research:** [Android audit PDF](docs/OSLink_RE_Audit_and_Replication_Blueprint.pdf) ·
-[Windows exe analysis](docs/OSLINK_WINDOWS_ANALYSIS.md)
+[Windows exe analysis](docs/OSLINK_WINDOWS_ANALYSIS.md) ·
+**[How the connection works](docs/CONNECTION_FLOW.md)**
 
 The web controller in action (agent's `--test-pattern` source, Chromium):
 
@@ -25,11 +26,18 @@ The web controller in action (agent's `--test-pattern` source, Chromium):
 - A **controlled machine (Windows / macOS / Linux)** captures its screen,
   encodes it to H.264, and streams it to a **controller** over WebRTC
   (P2P, or TURN when needed).
-- The controller renders the stream. Pointer / keyboard / wheel input is
+- The controller renders the stream — **30 fps by default** (`--fps` up to
+  60, `--bitrate` up from aiortc's 1 Mbps default to 4 Mbps), with a live
+  fps/bitrate HUD in the page header. Pointer / keyboard / wheel input is
   mapped to **normalized [0,1] coordinates in video space** and sent back
   over an **ordered RTCDataChannel**; the agent denormalizes them to absolute
   pixels and injects them with the OS-native API — click, drag, scroll,
   type, and shortcuts work from anywhere.
+- **LDPlayer mode** (`--ldplayer`): the same trick the original uses for
+  "accurate control" — taps are injected **inside the Android guest over
+  ADB** (real multi-touch via `sendevent`), and the video is cropped to the
+  emulator window fitted to the guest aspect. Works from any phone browser;
+  see [docs/SETUP_LDPLAYER.md](docs/SETUP_LDPLAYER.md).
 - A tiny **signaling server** introduces the peers and also **serves the web
   controller on the same port** — open `http://localhost:8443/` and you are
   connected. It never touches media.
@@ -64,6 +72,24 @@ python3 agent.py --server ws://localhost:8443 --room demo --stun none
 
 # 3. open http://localhost:8443/ in Safari/Chrome — video starts instantly
 ```
+
+## Link your Windows PC and your phone (60 seconds)
+
+On the Windows PC (the machine to be controlled):
+
+```bat
+pip install aiortc mss numpy av websockets aiohttp
+cd server && python signaling_server.py          :: terminal 1
+cd ..\controlled && python agent.py --server ws://localhost:8443 --room demo   :: terminal 2
+```
+
+On the phone (same Wi-Fi): open `http://<pc-ip>:8443/?room=demo` and tap
+**Connect** — you are watching and steering the PC at 30 fps. That is the
+whole pairing story: unlike the original (which links both apps through a
+Google-logged LDPlayer account and `/rcmnq` device lists — see
+[CONNECTION_FLOW.md](docs/CONNECTION_FLOW.md)), the replica pairs by room.
+For LDPlayer instead of the whole PC, use
+[SETUP_LDPLAYER.md](docs/SETUP_LDPLAYER.md).
 
 No screen or permissions yet? Verify the whole pipeline first:
 
@@ -100,9 +126,11 @@ oslink-replica/
 |---|---|
 | `web/index.html` | **Web controller** — zero-dependency single file (WebRTC + input plane), served by the signaling server |
 | `server/signaling_server.py` | aiohttp signaling relay (rooms, pid routing, SDP/ICE relay) **+ web hosting** |
-| `controlled/agent.py` | Controlled agent: Windows SendInput, **macOS pyautogui**, Linux xdotool; test-pattern source; Retina downscale |
+| `controlled/agent.py` | Controlled agent: Windows SendInput, **macOS pyautogui**, Linux xdotool; dedicated capture thread (30 fps default), encoder/bitrate tuning; test-pattern source; Retina downscale |
+| `controlled/ldplayer.py` | **LDPlayer / Android-guest input plane**: ADB evdev multi-touch (`sendevent` slot protocol), `input tap/swipe` fallback, ldconsole autodetect, guest-coordinate mapping |
 | `controller/` | Android Studio project (Kotlin + google-webrtc) — same protocol, touch overlay |
-| `docs/SETUP_MAC.md`, `docs/SETUP_WINDOWS.md`, `docs/SETUP_ANDROID.md` | Step-by-step guides per platform |
+| `docs/SETUP_MAC.md`, `docs/SETUP_WINDOWS.md`, `docs/SETUP_ANDROID.md`, `docs/SETUP_LDPLAYER.md` | Step-by-step guides per platform |
+| `docs/CONNECTION_FLOW.md` | **How the connection works** — original vs replica, step by step, incl. how LDPlayer is accessed |
 | `docs/OSLink_RE_Audit_and_Replication_Blueprint.pdf` | Full Android reverse-engineering audit (14 pages) |
 | `docs/OSLINK_WINDOWS_ANALYSIS.md` | **Windows exe deep-dive**: installer anatomy, account pairing (Google via LDPlayer account + `/user/hwpcLogin`), device registration, relay + ZEGO session, virtual-HID drivers, scrcpy-fork emulator path — with evidence from live logs |
 | `tools/limewire-dl/` | Download + decrypt any LimeWire E2E passphrase link from the CLI (full crypto chain documented) |
@@ -150,6 +178,8 @@ OSLINK_TOKEN=secret python3 signaling_server.py     # override dev token
 cd controlled
 pip install aiortc mss numpy av websockets pyautogui   # mac (pyautogui mac-only)
 python3 agent.py --server ws://<host>:8443 --room demo --token changeme-dev-token
+# video knobs: --fps 30|60 --bitrate 4000 (kbps) --max-width 1920
+# LDPlayer on this PC: add --ldplayer (see docs/SETUP_LDPLAYER.md)
 ```
 
 Platform notes:
@@ -165,6 +195,8 @@ Platform notes:
 **3a. Web controller** (recommended):
 
 Open `http://<server-host>:8443/` — served by the signaling server itself.
+Quality hints for slow links live in the URL: `?w=960&fps=30&bw=1500`
+(width cap / fps / kbps — requests the agent clamps to its own limits).
 
 **3b. Android controller**:
 
@@ -204,9 +236,13 @@ the offered channel (`pc.on("datachannel")`).
 {"type":"text","seq":44,"text":"hello world"}             // IME/unicode path
 
 // agent → controller (feedback)
-{"type":"screen_meta","w":2560,"h":1440,"fps":20,"protocol":1}
+{"type":"screen_meta","w":2560,"h":1440,"fps":30,"protocol":1}
 {"type":"input_ack","appliedSeq":100,"missing":[41,42],"protocol":1}
 ```
+
+The controller's `hello` may also carry quality hints
+(`{"type":"hello","mw":1280,"fps":30,"bw":1500000}` — sent from the URL
+params above); the agent clamps them against `--max-width/--fps/--bitrate`.
 
 `button` is optional (the Android app omits it → left; the web controller
 sends `left`/`middle`/`right`, `none` for hover).
@@ -232,7 +268,11 @@ Key design rules inherited from the original app (all reverse-engineered):
 cd tests && ./run_all.sh
 # test_signaling.py  — 15 checks (rooms, auth, pid routing, web serving)
 # test_input.py      — 10 checks (input semantics, loss detection, acks)
-# test_e2e.py        — 9 checks (server + agent + viewer, real WebRTC)
+# test_video.py      — 12 checks (30/60fps pacing, size guards, encoder tuning)
+# test_ldplayer.py   — 41 checks (getevent/wm parsing, evdev multi-touch stream,
+#                      gesture coalescing, ldconsole)
+# test_e2e.py        —  9 checks (server + agent + viewer, real WebRTC)
+#                     = 87 checks total
 ```
 
 `test_e2e.py` spawns the real server and agent CLIs, streams the test

@@ -110,8 +110,9 @@ Platform notes for the Mac agent:
   keep that default for sane bitrate, pass `--max-width 0` for native.
 - **Multiple displays**: `--monitor 2` shares the second display,
   `--monitor 1` is the primary.
-- **Frame rate**: `--fps 20` default; `--fps 30` for smoother motion
-  (costs bitrate).
+- **Frame rate / quality**: `--fps 30` default (60 works on strong Macs);
+  `--bitrate 4000` kbps default; a controller can request lower quality via
+  its URL (`?w=1280&fps=30&bw=2500`) — clamped by the agent's own limits.
 - **Other Macs on your LAN** can run the server too — point the agent at
   `ws://<that-mac>:8443` and open `http://<that-mac>:8443/`.
 

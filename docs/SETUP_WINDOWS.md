@@ -117,8 +117,17 @@ WIN then click, to open the remote Start menu.
 | Agent: *signaling server not reachable* | Server not up (agent retries ~60 s), wrong host/port, or a firewall blocking outbound to 8443 |
 | Controller shows *waiting for agent* | Room name mismatch — both sides must use the same `--room` (default `demo`); or token mismatch (check the agent console for `bad token`) |
 | Black screen / no video across networks | Restrictive NAT — default STUN usually suffices; for hard NATs deploy coturn and pass its URL with `--stun turn:…` (agent) and add it to the page's ICE config for controllers |
-| Video stutters on Wi-Fi | Lower `--fps 15` or `--max-width 1280` on the agent |
+| Video stutters on Wi-Fi | Lower `--fps 15` / `--max-width 1280` / `--bitrate 1500` on the agent — or cap per-device via the controller URL `?w=960&bw=1200` |
 | UAC prompt steals focus when controlled | Expected — Windows Secure Desktop blocks injection during elevation, same as every third-party remote tool |
+
+### LDPlayer on this PC?
+
+If the thing you want to control is **LDPlayer** (the Android emulator),
+not the whole desktop, run the agent with `--ldplayer` instead: taps are
+injected **inside the Android guest** over ADB (real multi-touch), and the
+video is cropped to the emulator window. Full guide:
+**[docs/SETUP_LDPLAYER.md](SETUP_LDPLAYER.md)** — works from any phone
+browser, no app install.
 
 ## 7. Run the test suite (optional)
 
