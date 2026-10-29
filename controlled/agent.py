@@ -17,9 +17,17 @@ Input path mirrors the original input plane:
     viewer pointer [0,1] -> datachannel JSON -> denormalize to pixels ->
     SendInput / pyautogui / xdotool injection
 
-Run (Windows — the classic case):
+Run (Windows — the classic case, now 30 fps):
     pip install aiortc mss numpy av websockets
     python agent.py --server ws://<signaling-host>:8443 --room demo --token changeme-dev-token
+    # smoother/sharper knobs: --fps 60 --bitrate 6000 --max-width 1920
+
+Run (Windows — LDPlayer "accurate control" mode: taps land inside the
+Android guest via ADB, video is cropped to the emulator window and fitted
+to the guest aspect, real multi-touch — see docs/SETUP_LDPLAYER.md):
+    python agent.py --server ws://<host>:8443 --room demo --ldplayer
+    # equivalent manual flags: --window LDPlayer --input adb-evdev \
+    #     --adb 127.0.0.1:5555      (--input adb = input-tap fallback)
 
 Run (macOS — first grant the terminal Screen Recording + Accessibility in
 System Settings > Privacy & Security, then):
@@ -31,12 +39,18 @@ Run (Linux/X11, for testing — injection uses xdotool):
 
 No screen or just want to verify the pipeline?
     python agent.py --server ws://localhost:8443 --test-pattern
+
+Video quality defaults: 30 fps at up to 1920 px, H.264 zerolatency @
+4 Mbps (aiortc's 1 Mbps default is patched up — see tune_encoder_defaults).
+The controller can also request lower quality via URL: /?w=1280&fps=30&bw=2500
+(w=px width cap, bw=kbit/s) — the agent clamps it against its own limits.
 """
 import argparse
 import asyncio
 import json
 import logging
 import sys
+import threading
 import time
 from fractions import Fraction
 
@@ -47,6 +61,7 @@ try:
     import numpy as np
     from aiortc import RTCPeerConnection, RTCSessionDescription
     from aiortc.contrib.media import MediaStreamTrack
+    from aiortc.mediastreams import MediaStreamError
     from aiortc.sdp import candidate_from_sdp
     from av import VideoFrame
 except ImportError as e:
@@ -91,6 +106,45 @@ if sys.platform == "win32":
     KEYEVENTF_KEYUP = 0x0002
     KEYEVENTF_UNICODE = 0x0004
     WHEEL_DELTA = 120
+
+    def _make_dpi_aware():
+        # physical pixels everywhere — keeps mss monitor coords and
+        # GetWindowRect in the same (physical) coordinate space on HiDPI
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:  # noqa: BLE001
+            try:
+                ctypes.windll.user32.SetProcessDPIAware()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def find_window_client_rect(title_substr):
+        """(x, y, w, h) of the first visible window whose title contains
+        title_substr (case-insensitive), in screen coords, or None."""
+        from ctypes import wintypes as _wt
+        user32 = ctypes.windll.user32
+        found = []
+
+        @ctypes.WINFUNCTYPE(_wt.BOOL, _wt.HWND, _wt.LPARAM)
+        def _cb(hwnd, _):
+            if user32.IsWindowVisible(hwnd):
+                n = user32.GetWindowTextLengthW(hwnd)
+                if n > 0:
+                    buf = ctypes.create_unicode_buffer(n + 1)
+                    user32.GetWindowTextW(hwnd, buf, n + 1)
+                    if title_substr.lower() in buf.value.lower():
+                        found.append(hwnd)
+                        return False
+            return True
+
+        user32.EnumWindows(_cb, 0)
+        if not found:
+            return None
+        rect = _wt.RECT()
+        user32.GetClientRect(found[0], ctypes.byref(rect))
+        pt = _wt.POINT(rect.left, rect.top)
+        user32.ClientToScreen(found[0], ctypes.byref(pt))
+        return pt.x, pt.y, rect.right - rect.left, rect.bottom - rect.top
 
     def _send_mouse(flags, dx=0, dy=0, data=0):
         inp = INPUT(type=INPUT_MOUSE)
@@ -141,6 +195,8 @@ if sys.platform == "win32":
             for ch in s:
                 _send_key(0, KEYEVENTF_UNICODE, ord(ch))
                 _send_key(0, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, ord(ch))
+
+    _make_dpi_aware()
 
 elif sys.platform == "darwin":
     # macOS — pyautogui (CoreGraphics/Quartz events under the hood).
@@ -285,95 +341,214 @@ else:
                18: "Alt_L", 91: "Super_L", 92: "Super_R", 112: "F1", 113: "F2"}
 
 
-# ───────────────────────── screen capture track ────────────────────────
+# ───────────────────────── screen capture ─────────────────────────────
+
+if sys.platform != "win32":
+    def find_window_client_rect(title_substr):     # stub — Windows only
+        return None
+
+
+class CaptureThread:
+    """Grabs the screen (or one window's client area) on a dedicated thread.
+
+    The original's ScreenCaptureService ran its own capture loop and handed
+    frames to the RTC layer; the RTC layer never owned capture. Same here:
+    this thread is the sole user of its mss instance (mss instances are not
+    thread-safe), it keeps ONLY the newest frame (latest-slot — a slow
+    encoder can never build latency), and it pokes an asyncio.Event so
+    recv() can pick frames up. On Windows a --window title crops to that
+    window's client rect, refreshed on every grab so the window may move
+    or resize live; in LDPlayer mode the crop is additionally fitted to
+    the guest's aspect ratio so the video contains ONLY the Android
+    content (no letterbox bars) and normalized coords map 1:1.
+    """
+
+    def __init__(self, monitor=1, window=None, guest_view=None):
+        self.monitor_idx = monitor
+        self.window_title = window
+        self.guest_view = guest_view        # touch injector (gw/gh) or None
+        self.frame = None                   # (bgra ndarray, w, h, ts)
+        self.event = None                   # asyncio.Event (threadsafe set)
+        self.on_resize = None
+        self.w = self.h = 0
+        self._running = False
+        self._thread = None
+        self._guest_checked = 0.0
+
+    def start(self, loop):
+        self.event = asyncio.Event()
+        self._running = True
+        self._thread = threading.Thread(target=self._run, args=(loop,),
+                                        daemon=True, name="capture")
+        self._thread.start()
+
+    def stop(self):
+        self._running = False
+
+    def _region(self, sct):
+        mon = sct.monitors[min(self.monitor_idx, len(sct.monitors) - 1)]
+        left, top = mon["left"], mon["top"]
+        width, height = mon["width"], mon["height"]
+        if self.window_title:
+            rect = find_window_client_rect(self.window_title)
+            if rect:
+                left, top, width, height = rect
+            else:
+                log.debug("window %r not found — capturing full monitor",
+                          self.window_title)
+        if self.window_title and self.guest_view is not None:
+            # fit the crop to the guest aspect ratio (rotation-aware:
+            # guest size is re-queried every few seconds)
+            now = time.monotonic()
+            if now - self._guest_checked > 5.0:
+                self._guest_checked = now
+                try:
+                    self.guest_view.refresh_guest_size()
+                except Exception:  # noqa: BLE001
+                    pass
+            if self.guest_view.gw and self.guest_view.gh:
+                from ldplayer import fit_rect_to_aspect
+                left, top, width, height = fit_rect_to_aspect(
+                    left, top, width, height,
+                    self.guest_view.gw / self.guest_view.gh)
+        # clamp to the monitor; mss explodes on empty/out-of-bounds regions
+        width = max(2, min(width, mon["left"] + mon["width"] - left))
+        height = max(2, min(height, mon["top"] + mon["height"] - top))
+        return {"left": left, "top": top, "width": width, "height": height}
+
+    def _run(self, loop):
+        import mss
+        period = 1.0 / 90.0          # grab hard; recv() paces the output
+        with mss.mss() as sct:
+            region = self._region(sct)
+            if self.on_resize:
+                loop.call_soon_threadsafe(self.on_resize,
+                                          region["width"], region["height"])
+            while self._running:
+                t0 = time.monotonic()
+                try:
+                    region = self._region(sct)      # refresh window rect
+                    shot = sct.grab(region)
+                    buf = np.frombuffer(shot.raw, dtype=np.uint8)
+                    frame = buf.reshape(shot.height, shot.width, 4)  # BGRA
+                    self.frame = (frame, shot.width, shot.height,
+                                  time.monotonic())
+                    self.w, self.h = shot.width, shot.height
+                    loop.call_soon_threadsafe(self.event.set)
+                except Exception as e:  # noqa: BLE001
+                    log.debug("capture: %s", e)
+                    time.sleep(0.2)
+                dt = period - (time.monotonic() - t0)
+                if dt > 0:
+                    time.sleep(dt)
+
 
 class ScreenTrack(MediaStreamTrack):
-    """Captures the primary monitor with mss and yields aiortc VideoFrames.
+    """Publishes the newest captured frame at a paced rate (default 30 fps).
 
-    Mirrors the original app's custom-capture design (ScreenCaptureService ->
-    setCustomVideoCaptureHandler): the RTC layer never owns the capture;
-    we hand it frames. `max_width` downscales before encode (Retina displays
-    capture at 2x — encode that and you melt the CPU).
+    Frames go into PyAV as bgra and swscale does the colorspace conversion
+    (and any downscale) in C — the numpy BGRA->RGB fancy-index reorder that
+    capped the old pipeline at ~10 fps is gone, so 30 fps at 1080p is
+    comfortable and 60 fps is reachable on decent hosts. Mirrors the
+    original's custom-capture design: the RTC layer never owns capture.
     """
 
     kind = "video"
 
-    def __init__(self, fps: int = 20, max_width: int = 0, monitor: int = 1):
+    def __init__(self, fps: int = 30, max_width: int = 1920, monitor: int = 1,
+                 window=None, guest_view=None):
         super().__init__()
         self.fps = fps
         self.max_width = max_width
-        self.monitor_idx = monitor
-        self.on_resize = None          # callback(real_w, real_h)
-        self._queue = asyncio.Queue(maxsize=2)
-        self._running = True
-        self._w = self._h = 0
+        self.cap = CaptureThread(monitor=monitor, window=window,
+                                 guest_view=guest_view)
+        self.on_resize = None
+        self._last_pts = -1
+        self._t0 = None
+        self._slot = None
+        self._sent = 0
+        self._report_t = 0.0
+        self._report_n = 0
 
     @property
     def w(self):
-        return self._w
+        return self.cap.w
 
     @property
     def h(self):
-        return self._h
+        return self.cap.h
 
-    async def next_timestamp(self):
-        loop = asyncio.get_event_loop()
-        wait = self._start + (len(self._timestamps) + 1) / self.fps
-        delay = wait - loop.time()
-        if delay > 0:
-            await asyncio.sleep(delay)
-        self._timestamps.append(loop.time())
-        return self._timestamps[-1]
+    def set_fps(self, fps):
+        if fps and 1 <= int(fps) <= 60:
+            self.fps = int(fps)
 
-    async def run(self):
-        loop = asyncio.get_event_loop()
-        self._start = loop.time()
-        self._timestamps = []
-        import mss
-        with mss.mss() as sct:
-            mon = sct.monitors[min(self.monitor_idx, len(sct.monitors) - 1)]
-            real_w, real_h = mon["width"], mon["height"]
-            self._w, self._h = real_w, real_h
-            if self.on_resize:
-                self.on_resize(real_w, real_h)   # injector uses REAL screen size
-            log.info("capturing monitor %dx%d @ %dfps", real_w, real_h, self.fps)
-            while self._running:
-                try:
-                    shot = await loop.run_in_executor(None, sct.grab, mon)
-                    frame = np.asarray(shot, dtype=np.uint8)      # BGRA
-                    self._w, self._h = frame.shape[1], frame.shape[0]
-                    if self.max_width and frame.shape[1] > self.max_width:
-                        # nearest-neighbour downscale before encode
-                        sw = self.max_width
-                        sh = max(2, int(frame.shape[0] * sw / frame.shape[1]))
-                        ys = (np.arange(sh) * (frame.shape[0] / sh)).astype(np.int32)
-                        xs = (np.arange(sw) * (frame.shape[1] / sw)).astype(np.int32)
-                        frame = frame[ys][:, xs]
-                    rgb = frame[:, :, [2, 1, 0]]                  # -> RGB
-                    video = VideoFrame.from_ndarray(rgb, format="rgb24")
-                    pts = await self.next_timestamp()
-                    video.pts = int(pts * 90000)
-                    video.time_base = Fraction(1, 90000)
-                    # backpressure: keep only the newest frame
-                    try:
-                        self._queue.put_nowait(video)
-                    except asyncio.QueueFull:
-                        try:
-                            self._queue.get_nowait()
-                        except asyncio.QueueEmpty:
-                            pass
-                        self._queue.put_nowait(video)
-                except Exception as e:  # noqa: BLE001
-                    log.warning("capture error: %s", e)
-                    await asyncio.sleep(0.2)
+    def set_max_width(self, mw):
+        if mw and int(mw) >= 2:
+            self.max_width = int(mw)
 
     async def recv(self):  # aiortc pulls frames here
-        if not hasattr(self, "_task"):
-            self._task = asyncio.ensure_future(self.run())
-        return await self._queue.get()
+        loop = asyncio.get_event_loop()
+        if not hasattr(self, "_started"):
+            self._started = True
+            self.cap.on_resize = self.on_resize
+            self.cap.start(loop)
+            self._report_t = time.monotonic()
+
+        # 1) pace to the target fps (resync if we fell far behind)
+        now = loop.time()
+        if self._slot is None:
+            self._slot = now
+        if now - self._slot > 0.5:
+            self._slot = now
+        if self._slot > now:
+            await asyncio.sleep(self._slot - now)
+        self._slot += 1.0 / max(1, self.fps)
+
+        # 2) newest frame available? (with a fresh capture it already is)
+        try:
+            await asyncio.wait_for(self.cap.event.wait(), timeout=1.0)
+        except asyncio.TimeoutError:
+            if self.cap.frame is None:
+                raise MediaStreamError
+        self.cap.event.clear()
+        f = self.cap.frame
+        if f is None:
+            raise MediaStreamError
+        arr, w, h, ts = f
+
+        # odd sizes break yuv420p — drop the last row/col if needed
+        if h % 2:
+            arr, h = arr[:-1], h - 1
+        if w % 2:
+            arr, w = arr[:, :-1], w - 1
+
+        video = VideoFrame.from_ndarray(arr, format="bgra")
+        if self.max_width and w > self.max_width:
+            tw = self.max_width - (self.max_width % 2)
+            th = max(2, round(h * tw / w / 2) * 2)
+            video = video.reformat(width=tw, height=th, format="yuv420p")
+
+        if self._t0 is None:
+            self._t0 = ts
+        pts = int((ts - self._t0) * 90000)
+        if pts <= self._last_pts:
+            pts = self._last_pts + 1
+        self._last_pts = pts
+        video.pts = pts
+        video.time_base = Fraction(1, 90000)
+
+        # measured-fps heartbeat (5s cadence, matches the log style)
+        self._sent += 1
+        now2 = time.monotonic()
+        if now2 - self._report_t >= 5.0:
+            if self._report_n:
+                fps = (self._sent - self._report_n) / (now2 - self._report_t)
+                log.info("video: %dx%d -> %.1f fps sent", w, h, fps)
+            self._report_t, self._report_n = now2, self._sent
+        return video
 
     async def stop(self):
-        self._running = False
+        self.cap.stop()
         super().stop()
 
 
@@ -408,7 +583,7 @@ class PatternTrack(MediaStreamTrack):
 
     kind = "video"
 
-    def __init__(self, fps: int = 15, w: int = 1280, h: int = 720):
+    def __init__(self, fps: int = 30, w: int = 1280, h: int = 720):
         super().__init__()
         self.fps, self.w, self.h = fps, w, h
         self.on_resize = None
@@ -494,8 +669,9 @@ class InputHandler:
     sends "left"/"middle"/"right" and "none" for hover moves.
     """
 
-    def __init__(self, injector: Injector):
+    def __init__(self, injector: Injector, touch=None):
         self.inj = injector
+        self.touch = touch        # LDPlayer/Android touch injector, if any
         self.last_seq = -1
         self.missing = []
         self.count = 0
@@ -520,24 +696,44 @@ class InputHandler:
         replies = []
 
         if t == "touch":
-            for p in m.get("pointers", []):
-                x, y = float(p.get("x", 0)), float(p.get("y", 0))
-                phase = p.get("phase", "move")
-                btn = p.get("button", "left")
-                self.inj.move_abs(x, y)
-                if btn in ("left", "right", "middle"):
-                    if phase == "down":
-                        self.inj.button(btn, True)
-                    elif phase in ("up", "cancel"):
-                        self.inj.button(btn, False)
-                # phase "move" (or button "none") only positions the cursor
+            pointers = m.get("pointers", [])
+            if self.touch is not None:
+                # touchscreen semantics: events land inside the Android
+                # guest (hover-only frames are meaningless there)
+                real = [p for p in pointers
+                        if not (p.get("button") == "none"
+                                and p.get("phase") == "move")]
+                if real:
+                    self.touch.touch(real)
+            else:
+                for p in pointers:
+                    x, y = float(p.get("x", 0)), float(p.get("y", 0))
+                    phase = p.get("phase", "move")
+                    btn = p.get("button", "left")
+                    self.inj.move_abs(x, y)
+                    if btn in ("left", "right", "middle"):
+                        if phase == "down":
+                            self.inj.button(btn, True)
+                        elif phase in ("up", "cancel"):
+                            self.inj.button(btn, False)
+                    # phase "move" (or button "none") only positions the cursor
         elif t == "wheel":
-            self.inj.wheel(float(m.get("dy", 0)), float(m.get("dx", 0)))
+            if self.touch is not None:
+                self.touch.scroll(float(m.get("x", 0.5)), float(m.get("y", 0.5)),
+                                  float(m.get("dy", 0)))
+            else:
+                self.inj.wheel(float(m.get("dy", 0)), float(m.get("dx", 0)))
         elif t == "key":
-            self.inj.key(m.get("vk", 0), bool(m.get("down", True)),
-                         bool(m.get("unicode", False)))
+            if self.touch is not None:
+                self.touch.key(m.get("vk", 0), bool(m.get("down", True)))
+            else:
+                self.inj.key(m.get("vk", 0), bool(m.get("down", True)),
+                             bool(m.get("unicode", False)))
         elif t == "text":
-            self.inj.text(m.get("text", ""))
+            if self.touch is not None:
+                self.touch.text(m.get("text", ""))
+            else:
+                self.inj.text(m.get("text", ""))
         elif t == "hello":
             w = getattr(self.inj, "w", 0) or 1920
             h = getattr(self.inj, "h", 0) or 1080
@@ -550,16 +746,48 @@ class InputHandler:
         return replies
 
 
+# ───────────────────────── encoder/bitrate tuning ─────────────────────
+
+def tune_encoder_defaults(bitrate_bps: int, fps: int):
+    """aiortc's H264Encoder hardcodes a 1 Mbps default and a 30 fps codec
+    timebase, and its only adaptive path is REMB — which Chrome stopped
+    sending (it now uses transport-cc, which aiortc ignores). Raise the
+    module defaults BEFORE any encoder exists; apply_sender_bitrate() then
+    lands the exact value on the negotiated sender."""
+    try:
+        import aiortc.codecs.h264 as _h264
+        _h264.DEFAULT_BITRATE = int(bitrate_bps)
+        if fps and int(fps) > 30:
+            _h264.MAX_FRAME_RATE = int(fps)
+    except Exception as e:  # noqa: BLE001
+        log.debug("encoder default tuning skipped: %s", e)
+
+
+def apply_sender_bitrate(pc, bitrate_bps: int):
+    """Set the negotiated sender's encoder target — the exact knob aiortc's
+    REMB handler uses (H264Encoder.target_bitrate; the codec re-keys when
+    the value changes by more than 10%)."""
+    try:
+        for t in pc.getTransceivers():
+            enc = getattr(t.sender, "_RTCRtpSender__encoder", None)
+            if enc is not None and hasattr(enc, "target_bitrate"):
+                enc.target_bitrate = int(bitrate_bps)
+    except Exception as e:  # noqa: BLE001
+        log.debug("sender bitrate not applied: %s", e)
+
+
 # ───────────────────────── WebRTC wiring ───────────────────────────────
 
 class AgentSession:
     """One agent connection: joins a room, answers one viewer at a time."""
 
-    def __init__(self, ws, room, token, args):
+    def __init__(self, ws, room, token, args, touch=None):
         self.ws = ws
         self.room = room
         self.token = token
         self.args = args
+        self.touch = touch          # LDPlayer/Android touch injector
+        self.bitrate = int(getattr(args, "bitrate", 4000)) * 1000
         self.pc: RTCPeerConnection = None
         self.track = None
         self.injector = None
@@ -577,13 +805,15 @@ class AgentSession:
         else:
             self.track = ScreenTrack(fps=self.args.fps,
                                      max_width=self.args.max_width,
-                                     monitor=self.args.monitor)
+                                     monitor=self.args.monitor,
+                                     window=getattr(self.args, "window", None),
+                                     guest_view=self.touch)
         self.injector = Injector(screen_w=self.track.w or 1920,
                                  screen_h=self.track.h or 1080)
         self.track.on_resize = self.injector.resize
         # ONE persistent handler per session — its seq bookkeeping drives
         # the input_ack / missing-list feedback (like MultiTouchRsp).
-        self.input_handler = InputHandler(self.injector)
+        self.input_handler = InputHandler(self.injector, touch=self.touch)
         pc.addTrack(self.track)
 
         # The CONTROLLER creates the "control" datachannel in its offer;
@@ -600,8 +830,14 @@ class AgentSession:
 
             @channel.on("message")
             def on_message(raw):
-                for reply in self.input_handler.handle(
-                        raw if isinstance(raw, str) else raw.decode()):
+                data = raw if isinstance(raw, str) else raw.decode()
+                try:
+                    msg = json.loads(data)
+                except json.JSONDecodeError:
+                    msg = None
+                if isinstance(msg, dict) and msg.get("type") == "hello":
+                    self._apply_hello(msg)
+                for reply in self.input_handler.handle(data):
                     try:
                         channel.send(json.dumps(reply))
                     except Exception:  # noqa: BLE001
@@ -620,6 +856,23 @@ class AgentSession:
 
         self.pc = pc
         return pc
+
+    def _apply_hello(self, m):
+        """Optional runtime quality hints from the controller (URL params
+        ?w=&fps=&bw=). Clamped by the agent's own limits — a controller can
+        only lower them, like the original where the phone picks the stream
+        quality within the profile the host negotiated."""
+        a = self.args
+        try:
+            if m.get("mw"):
+                self.track.set_max_width(min(int(m["mw"]), a.max_width))
+            if m.get("fps"):
+                self.track.set_fps(min(int(m["fps"]), a.fps))
+            if m.get("bw"):
+                self.bitrate = min(int(m["bw"]), a.bitrate * 1000)
+                apply_sender_bitrate(self.pc, self.bitrate)
+        except Exception as e:  # noqa: BLE001
+            log.debug("hello quality hints ignored: %s", e)
 
     def _announce(self, channel):
         """Announce screen size on channel open (the original's HELLO)."""
@@ -661,6 +914,7 @@ class AgentSession:
             RTCSessionDescription(sdp["sdp"], sdp["type"]))
         answer = await pc.createAnswer()
         await pc.setLocalDescription(answer)
+        apply_sender_bitrate(pc, self.bitrate)   # 1 Mbps default is too low
         await self.ws.send(json.dumps({
             "op": "sdp", "to": msg.get("pid"),
             "sdp": {"type": pc.localDescription.type,
@@ -716,7 +970,7 @@ class AgentSession:
             await self.close_pc()
 
 
-async def main_async(args):
+async def main_async(args, touch=None):
     # keep trying to reach the signaling server — the agent is often
     # started before the server is fully up (or the server restarts)
     ws = None
@@ -732,8 +986,14 @@ async def main_async(args):
                 raise
             await asyncio.sleep(1)
     try:
-        await AgentSession(ws, args.room, args.token, args).run()
+        await AgentSession(ws, args.room, args.token, args,
+                            touch=touch).run()
     finally:
+        if touch is not None:
+            try:
+                touch.close()
+            except Exception:  # noqa: BLE001
+                pass
         await ws.close()
 
 
@@ -742,12 +1002,37 @@ if __name__ == "__main__":
     ap.add_argument("--server", required=True, help="ws://host:8443")
     ap.add_argument("--room", default="demo")
     ap.add_argument("--token", default="changeme-dev-token")
-    ap.add_argument("--fps", type=int, default=20)
+    ap.add_argument("--fps", type=int, default=30,
+                    help="target frame rate (default 30; 60 needs a strong "
+                         "host and --bitrate headroom)")
+    ap.add_argument("--bitrate", type=int, default=4000,
+                    help="H.264 ceiling in kbps (default 4000; 1080p30 wants "
+                         ">=3000, 720p60 >=4000, 720p30 >=1500)")
     ap.add_argument("--max-width", type=int, default=1920,
                     help="downscale capture before encode (0 = native). "
                          "Retina Macs capture 2x — keep this at 1920.")
     ap.add_argument("--monitor", type=int, default=1,
                     help="mss monitor index (1 = primary)")
+    ap.add_argument("--window", default=None,
+                    help="crop capture to a window whose title contains this "
+                         "string (e.g. \"LDPlayer\") instead of the monitor")
+    ap.add_argument("--input", default="auto",
+                    choices=["auto", "adb", "adb-evdev"],
+                    help="injection backend: auto = platform default "
+                         "(SendInput/pyautogui/xdotool); adb / adb-evdev = "
+                         "inject into an Android guest over ADB "
+                         "(LDPlayer mode — see controlled/ldplayer.py)")
+    ap.add_argument("--adb", default="127.0.0.1:5555",
+                    help="adb endpoint of the Android guest (LDPlayer)")
+    ap.add_argument("--adb-bin", default=None,
+                    help="path to adb.exe (default: PATH, then LDPlayer's)")
+    ap.add_argument("--guest-size", default=None,
+                    help="guest resolution override WxH (default: `wm size`)")
+    ap.add_argument("--ldplayer", action="store_true",
+                    help="LDPlayer shorthand: window crop + guest-aspect fit "
+                         "+ ldconsole adb autodetect + adb-evdev multi-touch")
+    ap.add_argument("--ld-dir", default=None,
+                    help="LDPlayer install dir (to find ldconsole.exe)")
     ap.add_argument("--stun", action="append", default=None,
                     help="STUN url, repeatable ('none' disables; loopback "
                          "needs none and starts fastest)")
@@ -756,4 +1041,32 @@ if __name__ == "__main__":
     args = ap.parse_args()
     args.stun = [u for u in (args.stun or ["stun:stun.l.google.com:19302"])
                  if u != "none"]
-    asyncio.run(main_async(args))
+
+    touch = None
+    if args.ldplayer:
+        from ldplayer import detect_ldplayer
+        info = detect_ldplayer(args.ld_dir)
+        if info:
+            args.adb = info.adb
+            args.window = args.window or info.window
+            print(f"[agent] LDPlayer detected: {info.title!r} -> adb {info.adb}")
+        else:
+            print("[agent] ldconsole not found/running — falling back to "
+                  f"{args.adb} and window title {args.window!r}")
+        if args.input == "auto":
+            args.input = "adb-evdev"
+    if args.input in ("adb", "adb-evdev"):
+        from ldplayer import AdbEvdevTouch, AdbInputTouch
+        guest = None
+        if args.guest_size:
+            try:
+                w_, h_ = args.guest_size.lower().split("x")
+                guest = (int(w_), int(h_))
+            except ValueError:
+                sys.exit("--guest-size must look like 1280x720")
+        cls = AdbEvdevTouch if args.input == "adb-evdev" else AdbInputTouch
+        touch = cls(adb_addr=args.adb, guest_size=guest, adb_bin=args.adb_bin)
+        print(f"[agent] input plane -> {args.input} @ {args.adb}")
+
+    tune_encoder_defaults(args.bitrate * 1000, args.fps)
+    asyncio.run(main_async(args, touch))

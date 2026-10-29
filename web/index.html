@@ -8,13 +8,18 @@
   web/index.html — CONTROLLER side (browser), no build tools, no dependencies.
 
   Mirrors the original app's three-plane architecture in one page:
-    * video plane  : WebRTC recv-only H.264 track (VP8 fallback), letterboxed
+    * video plane  : WebRTC recv-only H.264 track (VP8 fallback), letterboxed,
+                     30 fps by default (verify in the stats HUD); the agent
+                     sends 30fps@<=1920px@4Mbps unless told otherwise
     * input plane  : pointer/keyboard/wheel events normalized to [0,1] in VIDEO
                      space, sent as JSON over an ordered RTCDataChannel
     * control plane: WebSocket signaling (served by signaling_server.py itself)
 
   Connect flow: join room as "viewer" -> wait for "agent" -> create offer
   (recvonly video + datachannel) -> answer -> stream + control.
+
+  URL params: ?room=demo&w=1280&fps=30&bw=2500 — w/fps/bw are requests the
+  agent clamps to its own limits; on a phone, bookmark the tuned URL.
 -->
 <style>
   :root{
@@ -130,6 +135,16 @@ $('server').value = location.protocol.startsWith('http')
   ? `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`
   : 'ws://localhost:8443';
 
+// URL params: ?room=xxx&w=1280&fps=30&bw=2500  (quality hints are
+// requests — the agent clamps them against its own --max-width/--fps/--bitrate)
+const QS = new URLSearchParams(location.search);
+if (QS.get('room')) $('room').value = QS.get('room');
+const WANT = {
+  mw:  +QS.get('w')   || undefined,   // max width in px
+  fps: +QS.get('fps') || undefined,   // target fps
+  bw:  (+QS.get('bw') || 0) * 1000 || undefined,  // kbit/s -> bit/s
+};
+
 // ── state ─────────────────────────────────────────────────────────────
 const S = {
   ws: null, pc: null, dc: null,
@@ -231,7 +246,10 @@ async function startSession() {
     // the input plane: ordered, reliable datachannel (same as the app)
     const dc = pc.createDataChannel('control', {ordered: true});
     S.dc = dc;
-    dc.onopen = () => { status('connected', 'ok'); send({type: 'hello', seq: 0}); };
+    dc.onopen = () => {
+      status('connected', 'ok');
+      send({type: 'hello', seq: 0, ...WANT});
+    };
     dc.onmessage = ev => { try { agentMsg(JSON.parse(ev.data)); } catch (e) { /* noop */ } };
     dc.onclose = () => { if (S.pc === pc) status('input closed', 'warn'); };
 
@@ -245,6 +263,9 @@ async function startSession() {
         video.srcObject = e.streams[0] && e.streams[0].getVideoTracks().length
           ? e.streams[0] : new MediaStream([e.track]);
         video.play().catch(() => {});
+        // ask the decoder not to buffer: lowest possible latency
+        try { video.playoutDelayHint = 0; } catch (err) { /* not supported */ }
+        try { if (e.receiver) e.receiver.playoutDelayHint = 0; } catch (err) { /* ditto */ }
         status('streaming', 'ok');
       }
     };

@@ -11,6 +11,12 @@ echo
 echo "== input handler unit tests =="
 "$PY" test_input.py
 echo
+echo "== video plane (pacing + encoder tuning) =="
+"$PY" test_video.py
+echo
+echo "== LDPlayer input plane (adb/evdev) =="
+"$PY" test_ldplayer.py
+echo
 echo "== end-to-end (server + agent + viewer) =="
 "$PY" test_e2e.py
 echo

@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Unit tests for the LDPlayer input plane (controlled/ldplayer.py).
+
+Run:  python3 test_ldplayer.py [path-to-controlled-dir]
+All helpers here are pure/parse-only, so this runs with no device and no
+adb installed. The injectors are exercised against a FakeAdb that records
+the shell lines it would have sent.
+"""
+import importlib.util
+import sys
+from pathlib import Path
+
+SRC = Path(sys.argv[1] if len(sys.argv) > 1 else
+           Path(__file__).parent.parent / "controlled") / "ldplayer.py"
+
+spec = importlib.util.spec_from_file_location("ldplayer_mod", SRC)
+ld = importlib.util.module_from_spec(spec)
+sys.modules["ldplayer_mod"] = ld
+spec.loader.exec_module(ld)
+
+PASS, FAIL = [], []
+
+
+def check(name, cond, extra=""):
+    (PASS if cond else FAIL).append(name)
+    print(("  ok   " if cond else "  FAIL ") + name + ("" if cond else f"  [{extra}]"))
+
+
+# ── 1. parse_wm_size ────────────────────────────────────────────────────
+check("wm size: physical only",
+      ld.parse_wm_size("Physical size: 1280x720\n") == (1280, 720))
+check("wm size: override wins",
+      ld.parse_wm_size("Physical size: 1280x720\nOverride size: 960x540\n")
+      == (960, 540))
+check("wm size: garbage tolerated", ld.parse_wm_size("") is None)
+
+# ── 2. parse_getevent_pl ────────────────────────────────────────────────
+GETEVENT_SAMPLE = """
+add device: /dev/input/event3
+  name:     "VirtualKbd"
+  events:
+    KEY (0001): KEY_HOME  KEY_BACK
+
+add device: /dev/input/event5
+  name:     "apsoc virtual touch"
+  events:
+    KEY (0001): BTN_TOUCH
+    ABS (0003): ABS_MT_SLOT  : value 0, min 0, max 9, fuzz 0, flat 0, resolution 0
+                 ABS_MT_POSITION_X  : value 0, min 0, max 32767, fuzz 0, flat 0, resolution 0
+                 ABS_MT_POSITION_Y  : value 0, min 0, max 32767, fuzz 0, flat 0, resolution 0
+                 ABS_MT_TRACKING_ID : value 0, min 0, max 65535, fuzz 0, flat 0, resolution 0
+    SYN (0000): SYN_REPORT
+"""
+devs = ld.parse_getevent_pl(GETEVENT_SAMPLE)
+check("getevent: keyboard device filtered out", len(devs) == 1)
+d = devs[0] if devs else {}
+check("getevent: touch device found", d.get("path") == "/dev/input/event5")
+check("getevent: abs ranges parsed", d.get("abs", {}).get("x") == (0, 32767)
+      and d.get("abs", {}).get("y") == (0, 32767))
+check("getevent: btn_touch seen", d.get("btn_touch") is True)
+check("getevent: tracking_id seen", d.get("tracking_id") is True)
+check("pick_touch_device prefers mt device",
+      (ld.pick_touch_device(devs) or {}).get("path") == "/dev/input/event5")
+check("pick_touch_device on empty list", ld.pick_touch_device([]) is None)
+
+# ── 3. coordinate math ─────────────────────────────────────────────────
+check("guest_xy maps normalized to pixels",
+      ld.guest_xy(0.5, 0.5, 1280, 720) == (640, 359)
+      or ld.guest_xy(0.5, 0.5, 1280, 720) == (640, 360))
+check("guest_xy clamps", ld.guest_xy(-1, 2, 1280, 720) == (0, 719))
+check("to_abs_units scales guest px -> evdev units",
+      ld.to_abs_units(0, 1280, 0, 32767) == 0
+      and ld.to_abs_units(1279, 1280, 0, 32767) == 32767)
+check("to_abs_units honors nonzero min",
+      ld.to_abs_units(500, 1000, 100, 200) == 150)
+
+# ── 4. fit_rect_to_aspect (guest-aspect crop) ──────────────────────────
+check("fit: exact aspect untouched", ld.fit_rect_to_aspect(10, 20, 1600, 900, 16 / 9)
+      == (10, 20, 1600, 900))
+x, y, w, h = ld.fit_rect_to_aspect(0, 0, 1600, 1000, 16 / 9)
+check("fit: too-wide rect trimmed sides, centered",
+      w == 1600 and h == 900 and y == 50 and x == 0, f"{x},{y},{w},{h}")
+x, y, w, h = ld.fit_rect_to_aspect(0, 0, 1600, 1000, 9 / 16)   # portrait game
+check("fit: portrait aspect trims sides",
+      w == 562 or w == 564, f"w={w}")   # 1000*9/16 = 562.5 -> even
+check("fit: degenerate input tolerated",
+      ld.fit_rect_to_aspect(0, 0, 0, 0, 16 / 9) == (0, 0, 0, 0))
+
+# ── 5. build_sendevent_line ────────────────────────────────────────────
+line = ld.build_sendevent_line("/dev/input/event5",
+                               [(3, 47, 0), (3, 57, 9000), (0, 0, 0)])
+check("sendevent line format",
+      line == "sendevent /dev/input/event5 3 47 0; "
+              "sendevent /dev/input/event5 3 57 9000; "
+              "sendevent /dev/input/event5 0 0 0", line)
+
+# ── 6. VK -> Android keycode map ────────────────────────────────────────
+check("keymap: enter->66", ld.VK_TO_KEYCODE[0x0D] == 66)
+check("keymap: esc->BACK(4)", ld.VK_TO_KEYCODE[0x1B] == 4)
+check("keymap: win->HOME(3)", ld.VK_TO_KEYCODE[0x5B] == 3)
+check("keymap: arrows", ld.VK_TO_KEYCODE[0x25] == 21)
+
+# ── 7. shell quoting for input text ─────────────────────────────────────
+check("text quoting survives spaces",
+      ld.shell_quote_text("hello world") == "'hello world'")
+q = ld.shell_quote_text("it's")
+check("text quoting escapes single quotes", "'" not in q[1:-1] or q == "'it'\\''s'", q)
+
+# ── 8. AdbInputTouch gesture coalescing (fake adb) ──────────────────────
+class FakeAdb:
+    # signature mirrors the real Adb(addr, adb_bin=None)
+    def __init__(self, addr=None, adb_bin=None,
+                 wm="Physical size: 1280x720\n", gev=GETEVENT_SAMPLE):
+        self.lines, self.wm, self.gev = [], wm, gev
+    def connect(self):
+        return True
+    def shell(self, cmd, timeout=8.0):
+        if cmd == "wm size":
+            return self.wm
+        if cmd == "getevent -pl":
+            return self.gev
+        return ""
+    def persistent_send(self, line):
+        self.lines.append(line)
+    def close(self):
+        pass
+
+orig_adb = ld.Adb
+ld.Adb = FakeAdb
+try:
+    t = ld.AdbInputTouch(adb_addr="fake:1")
+    # small movement -> tap
+    t.touch([{"id": 0, "x": 0.5, "y": 0.5, "phase": "down"}])
+    t.touch([{"id": 0, "x": 0.501, "y": 0.5, "phase": "move"}])
+    t.touch([{"id": 0, "x": 0.501, "y": 0.501, "phase": "up"}])
+    check("input mode: small gesture -> input tap",
+          any(l.startswith("input tap ") for l in t.adb.lines), t.adb.lines)
+    # big movement -> swipe
+    t.adb.lines.clear()
+    t.touch([{"id": 0, "x": 0.2, "y": 0.8, "phase": "down"}])
+    for i in range(10):
+        t.touch([{"id": 0, "x": 0.2 + 0.05 * i, "y": 0.8 - 0.03 * i, "phase": "move"}])
+    t.touch([{"id": 0, "x": 0.7, "y": 0.5, "phase": "up"}])
+    swipes = [l for l in t.adb.lines if l.startswith("input swipe ")]
+    check("input mode: drag -> one input swipe", len(swipes) == 1, t.adb.lines)
+    check("input mode: swipe endpoints normalized correctly",
+          swipes and swipes[0].startswith("input swipe 256 575 895 360"), swipes)
+    # key + text
+    t.adb.lines.clear()
+    t.key(0x0D, True)
+    t.key(0x0D, False)     # up is ignored
+    t.text("hi there")
+    check("input mode: keyevent once per press",
+          t.adb.lines.count("input keyevent 66") == 1, t.adb.lines)
+    check("input mode: text quoted", any("input text " in l for l in t.adb.lines))
+
+    # ── 9. AdbEvdevTouch multi-touch stream (fake adb) ───────────────────
+    e = ld.AdbEvdevTouch(adb_addr="fake:1", guest_size=(1280, 720))
+    e.adb.lines.clear()
+    e.touch([{"id": 100, "x": 0.25, "y": 0.75, "phase": "down"}])
+    down_line = e.adb.lines[-1] if e.adb.lines else ""
+    check("evdev: down has slot+tracking+btn",
+          "3 47 0" in down_line and "3 57 9000" in down_line
+          and "1 330 1" in down_line and "0 0 0" in down_line, down_line)
+    # guest(0.25,0.75) on 1280x720 -> px(320,539) -> abs units
+    ax = ld.to_abs_units(ld.guest_xy(0.25, 0.75, 1280, 720)[0], 1280, 0, 32767)
+    check("evdev: coordinates scaled to abs range",
+          f"3 53 {ax}" in down_line, down_line)
+    e.touch([{"id": 100, "x": 0.3, "y": 0.75, "phase": "move"}])
+    move_line = e.adb.lines[-1]
+    check("evdev: move has no new tracking id",
+          "3 57" not in move_line and "1 330" not in move_line, move_line)
+    axm = ld.to_abs_units(ld.guest_xy(0.3, 0.75, 1280, 720)[0], 1280, 0, 32767)
+    check("evdev: move updates position", f"3 53 {axm}" in move_line, move_line)
+    # second finger while first still down
+    e.touch([{"id": 200, "x": 0.5, "y": 0.5, "phase": "down"}])
+    check("evdev: second pointer gets slot 1",
+          "3 47 1" in e.adb.lines[-1], e.adb.lines[-1])
+    e.touch([{"id": 100, "x": 0.25, "y": 0.75, "phase": "up"}])
+    up_line = [l for l in e.adb.lines if "3 57 -1" in l]
+    check("evdev: up releases with tracking -1", len(up_line) == 1, e.adb.lines)
+    check("evdev: BTN_TOUCH still held (finger 2 alive)",
+          "1 330 0" not in e.adb.lines[-1], e.adb.lines[-1])
+    e.touch([{"id": 200, "x": 0.5, "y": 0.5, "phase": "up"}])
+    last = e.adb.lines[-1]
+    check("evdev: BTN_TOUCH released after last finger",
+          "1 330 0" in last, last)
+    e.close()
+    check("evdev: close releases everything", "3 57 -1" in e.adb.lines[-1])
+finally:
+    ld.Adb = orig_adb
+
+# ── 10. ldconsole list2 parsing ─────────────────────────────────────────
+LIST2 = ('0,LDPlayer,0,0,0,0,0,5555,0\n'
+         '1,"LDPlayer-2",0,0,0,0,0,5557,0\n'
+         'garbage line\n')
+infos = ld.parse_ldconsole_list2(LIST2)
+check("ldconsole: 2 instances parsed", len(infos) == 2, infos)
+check("ldconsole: fields mapped",
+      infos and infos[1]["title"] == "LDPlayer-2"
+      and infos[1]["adb_port"] == "5557", infos)
+
+print()
+print(f"ldplayer: {len(PASS)} passed, {len(FAIL)} failed")
+sys.exit(1 if FAIL else 0)
