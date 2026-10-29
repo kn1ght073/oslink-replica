@@ -203,3 +203,45 @@ python3 agent.py --ice-server "turn:turn.yourdomain:3478" \
 Local entries win over the server-announced ones (merged, deduped by URL);
 both are used. The web page and the Android app take the server-announced
 config only — by design, so credentials stay server-generated.
+
+## 7. Testing the relay without root: tools/mini_turn.py
+
+No coturn handy (no root, no packages)? `tools/mini_turn.py` is a minimal
+RFC 5766 TURN server in pure Python (built on aioice's STUN codec) that
+implements exactly what the replica needs: long-term-credential auth with
+the same `use-auth-secret` scheme as coturn, allocate/refresh, per-IP
+permissions, channel-bind and bidirectional ChannelData over UDP.
+
+```bash
+# same credential scheme as the signaling server distributes:
+python3 tools/mini_turn.py --port 3478 --static-auth-secret "$SECRET"
+# or classic credentials:
+python3 tools/mini_turn.py --port 3478 --user alice:secret123
+# behind NAT, advertise the public address:
+python3 tools/mini_turn.py --static-auth-secret "$SECRET" --external-ip 203.0.113.7
+```
+
+Point `OSLINK_TURN_URLS` at it and the whole chain is exercisable end to
+end; `tests/test_mini_turn.py` (37 checks) proves at the protocol level
+that credentials minted by the signaling server authenticate, allocations
+succeed, and data actually flows *through the relay* — the acceptance
+test that "connection works" alone cannot provide (a green session with
+host/srflx candidates proves nothing about TURN).
+
+Scope notes: UDP transport only, one peer address per CreatePermission,
+no TCP/TLS/DONT-FRAGMENT — deliberate; it is a test fixture, not a
+coturn replacement. Production still uses coturn.
+
+## 8. Client-side caveats worth knowing
+
+- **aiortc uses the first TURN server that works and does not fail over
+  automatically.** Put your *most reliable* `turn:` URL first in
+  `OSLINK_TURN_URLS`; add `turns:` variants after it. (Browsers are
+  similar; WebRTC lists are not a retry chain.)
+- `turns:...?transport=udp` and `stun:...?transport=tcp` are combinations
+  aiortc ignores — don't be surprised when they produce no candidates.
+- The agent dedupes ICE entries by URL with *local flags winning* over
+  the welcome-announced ones; if you rotate credentials, restart the
+  agent (or drop the local override) so the fresh server credentials
+  are the ones used.
+

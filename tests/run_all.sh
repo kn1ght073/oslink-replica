@@ -17,6 +17,12 @@ echo
 echo "== LDPlayer input plane (adb/evdev) =="
 "$PY" test_ldplayer.py
 echo
+echo "== TURN plumbing (credentials + client merge) =="
+"$PY" test_turn.py
+echo
+echo "== mini-TURN relay data plane (RFC 5766 e2e, no coturn needed) =="
+"$PY" test_mini_turn.py
+echo
 echo "== end-to-end (server + agent + viewer) =="
 "$PY" test_e2e.py
 echo
