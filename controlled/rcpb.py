@@ -44,7 +44,7 @@ TYPES = {
     "screen_meta": 10, "cursor": 11,
     "touch": 20, "wheel": 21, "key": 22, "text": 23,
     "clipboard_set": 24, "clipboard_req": 25, "clipboard": 26,
-    "pad": 27,
+    "pad": 27, "roi_patch": 28,
     "input_ack": 30,
 }
 MsgTypes = {v: k for k, v in TYPES.items()}
@@ -58,7 +58,7 @@ ButtonNames = {v: k for k, v in BUTTONS.items()}
 # envelope field numbers (proto.Msg)
 F_TYPE, F_SEQ, F_TIMEUS = 1, 2, 3
 F_HELLO, F_SMETA, F_CURSOR, F_TOUCH, F_WHEEL, F_KEY, F_TEXT, F_CLIP, \
-    F_PAD, F_ACK = 10, 11, 12, 20, 21, 22, 23, 24, 25, 30
+    F_PAD, F_ROI, F_ACK = 10, 11, 12, 20, 21, 22, 23, 24, 25, 26, 30
 
 
 # ───────────────────────── encode primitives ──────────────────────────
@@ -235,6 +235,31 @@ def _enc_pad(m: dict) -> bytes:
     return bytes(b)
 
 
+def _roi_jpeg_bytes(m: dict) -> bytes:
+    """RoiPatch accepts raw jpeg bytes or a base64 jpegB64 string (the JSON
+    v1 plane carries base64 — datachannels are not binary-safe in old JSON
+    controllers)."""
+    j = m.get("jpeg")
+    if isinstance(j, (bytes, bytearray, memoryview)):
+        return bytes(j)
+    b64 = m.get("jpegB64")
+    if b64:
+        import base64
+        return base64.b64decode(b64)
+    return b""
+
+
+def _enc_roi(m: dict) -> bytes:
+    # high-quality region patch (see RoiPatch in remotecontrol.proto)
+    b = bytearray()
+    _w_vint(b, 1, int(m.get("x", 0) or 0))
+    _w_vint(b, 2, int(m.get("y", 0) or 0))
+    _w_vint(b, 3, int(m.get("w", 0) or 0))
+    _w_vint(b, 4, int(m.get("h", 0) or 0))
+    _w_ld(b, 5, _roi_jpeg_bytes(m))
+    return bytes(b)
+
+
 _ENCODERS = {
     "hello": (F_HELLO, _enc_hello), "hello_ack": None, "heartbeat": None,
     "heartbeat_ack": None, "bye": None,
@@ -244,6 +269,7 @@ _ENCODERS = {
     "clipboard_set": (F_CLIP, _enc_text), "clipboard_req": None,
     "clipboard": (F_CLIP, _enc_text),
     "pad": (F_PAD, _enc_pad),
+    "roi_patch": (F_ROI, _enc_roi),
     "input_ack": (F_ACK, _enc_ack),
 }
 
@@ -476,10 +502,31 @@ def _dec_pad(v: bytes) -> dict:
     return m
 
 
+def _dec_roi(v: bytes) -> dict:
+    # defaults = empty patch; jpeg comes back base64-encoded ("jpegB64") so
+    # the decoded dict stays JSON-serializable — the same convention the JS
+    # codec in web/index.html produces (proven byte-identical via node).
+    import base64
+    m: dict = {"x": 0, "y": 0, "w": 0, "h": 0, "jpegB64": ""}
+    for f, w, val in _iter_fields(memoryview(v)):
+        if f == 1 and w == 0:
+            m["x"] = val
+        elif f == 2 and w == 0:
+            m["y"] = val
+        elif f == 3 and w == 0:
+            m["w"] = val
+        elif f == 4 and w == 0:
+            m["h"] = val
+        elif f == 5 and w == 2:
+            m["jpegB64"] = base64.b64encode(bytes(val)).decode("ascii")
+    return m
+
+
 _DECODERS = {
     F_HELLO: _dec_hello, F_SMETA: _dec_smeta, F_CURSOR: _dec_cursor,
     F_TOUCH: _dec_touch, F_WHEEL: _dec_wheel, F_KEY: _dec_key,
-    F_TEXT: _dec_text, F_CLIP: _dec_text, F_PAD: _dec_pad, F_ACK: _dec_ack,
+    F_TEXT: _dec_text, F_CLIP: _dec_text, F_PAD: _dec_pad, F_ROI: _dec_roi,
+    F_ACK: _dec_ack,
 }
 
 

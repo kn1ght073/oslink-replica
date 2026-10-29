@@ -46,6 +46,7 @@ message Msg {
     CLIPBOARD_REQ  = 25;  // pull clipboard from controlled side
     CLIPBOARD      = 26;  // controlled -> controller clipboard content
     GAMEPAD        = 27;  // full gamepad state snapshot (XInput-style)
+    ROI_PATCH      = 28;  // controlled -> controller: high-quality region patch
 
     // input-plane feedback: controlled -> controller
     INPUT_ACK      = 30;  // acks up to seq, reports gaps (like MultiTouchRsp)
@@ -65,6 +66,7 @@ message Msg {
     Text       text       = 23;
     Clipboard  clipboard  = 24;
     Gamepad    gamepad    = 25;
+    RoiPatch   roiPatch   = 26;
     InputAck   inputAck   = 30;
   }
 }
@@ -182,6 +184,27 @@ message Gamepad {
 //   0x0200 RB           0x1000 A            0x2000 B
 //   0x4000 X            0x8000 Y
 //   (no guide bit — the original has none either; XInput hides it)
+
+// ───────────────────────── ROI quality plane (task #16c) ────────────────
+// The agent's single encoder quantizes the whole frame uniformly, so small
+// text under the cursor is unreadable at low bitrates. The ROI plane is the
+// "crop-upscale trick": the agent crops the region under the pointer from
+// the LATEST captured frame at NATIVE resolution (pre-downscale — sharper
+// than the base stream even when it is capped by max_width), JPEG-compresses
+// it, and sends it on a dedicated unordered datachannel (maxPacketLifeTime
+// 500 ms — a stale patch is worthless, and the ordered input channel is
+// never head-of-line blocked by patch bytes). The viewer composites patches
+// onto a canvas overlay for a short TTL; they are re-sent while the pointer
+// moves or dwells, so the fovea converges to a sharp image. Coordinates are
+// CAPTURE-space pixels (top-left of the patch), NOT normalized — the viewer
+// normalizes with the announced screen size, exactly like screen_meta.
+message RoiPatch {
+  uint32 x     = 1;   // patch top-left in capture space (px)
+  uint32 y     = 2;
+  uint32 w     = 3;   // patch size (px, even — yuvj420p)
+  uint32 h     = 4;
+  bytes  jpeg  = 5;   // the patch, JPEG-compressed (agent qscale ~3)
+}
 
 // ───────────────────────── notes ─────────────────────────
 // Virtual key mapping (subset used by the original LDMessage.KeyEvent enum):
