@@ -5,11 +5,16 @@
 
 An open-source (WebRTC) replica of the remote-control architecture used by
 `io.oslink.link` (LDPlayer WuJie / OSLink, v1.3.16.21), reverse-engineered from
-the Android APK. See `docs/OSLink_RE_Audit_and_Replication_Blueprint.pdf` for
-the full 14-page analysis.
+the Android APK **and the Windows installer**. See
+`docs/OSLink_RE_Audit_and_Replication_Blueprint.pdf` for the 14-page Android
+analysis and `docs/OSLINK_WINDOWS_ANALYSIS.md` for the Windows-exe study
+(how the Google-account pairing and the ZEGO session actually work).
 
 **Setup guides:** [macOS](docs/SETUP_MAC.md) · [Windows](docs/SETUP_WINDOWS.md) ·
 [Android controller](docs/SETUP_ANDROID.md)
+
+**Research:** [Android audit PDF](docs/OSLink_RE_Audit_and_Replication_Blueprint.pdf) ·
+[Windows exe analysis](docs/OSLINK_WINDOWS_ANALYSIS.md)
 
 The web controller in action (agent's `--test-pattern` source, Chromium):
 
@@ -78,12 +83,16 @@ default).
 oslink-replica/
 ├── README.md            this file
 ├── LICENSE              MIT (our code; see provenance note below)
-├── docs/                setup guides + audit PDF + demo screenshot
+├── docs/                setup guides + research (Android PDF, Windows analysis)
 ├── server/              signaling server (aiohttp; also hosts the web page)
 ├── controlled/          agent — the machine being viewed/controlled
 ├── web/                 browser controller (single HTML file, no build step)
 ├── controller/          Android Studio project (third controller frontend)
 ├── proto/               clean-room protocol + the extracted original schema
+├── tools/               reverse-engineering tooling (reusable)
+│   ├── limewire-dl/     LimeWire E2E share-link downloader (crypto + flow docs)
+│   ├── zego-log-decode/ ZEGO Express avlog XOR decoder
+│   └── oslink-bin/      PE resource dumper, 7z extractor, fingerprint triage
 └── tests/               unit + end-to-end suite (run_all.sh)
 ```
 
@@ -94,7 +103,11 @@ oslink-replica/
 | `controlled/agent.py` | Controlled agent: Windows SendInput, **macOS pyautogui**, Linux xdotool; test-pattern source; Retina downscale |
 | `controller/` | Android Studio project (Kotlin + google-webrtc) — same protocol, touch overlay |
 | `docs/SETUP_MAC.md`, `docs/SETUP_WINDOWS.md`, `docs/SETUP_ANDROID.md` | Step-by-step guides per platform |
-| `docs/OSLink_RE_Audit_and_Replication_Blueprint.pdf` | Full reverse-engineering audit (14 pages) |
+| `docs/OSLink_RE_Audit_and_Replication_Blueprint.pdf` | Full Android reverse-engineering audit (14 pages) |
+| `docs/OSLINK_WINDOWS_ANALYSIS.md` | **Windows exe deep-dive**: installer anatomy, account pairing (Google via LDPlayer account + `/user/hwpcLogin`), device registration, relay + ZEGO session, virtual-HID drivers, scrcpy-fork emulator path — with evidence from live logs |
+| `tools/limewire-dl/` | Download + decrypt any LimeWire E2E passphrase link from the CLI (full crypto chain documented) |
+| `tools/zego-log-decode/` | Break the ZEGO Express avlog position-keyed XOR obfuscation |
+| `tools/oslink-bin/` | PE resource walker (pulls the embedded 7z payload), 7z extractor, fingerprint scanner |
 | `tests/` | Unit + end-to-end suite (`run_all.sh`) |
 | `proto/LDMessage-original-extracted.proto` | The exact protobuf schema extracted from the APK (LD remote protocol) |
 | `proto/remotecontrol.proto` | Clean-room replica protocol (the PoC speaks JSON; this is the binary upgrade path) |
