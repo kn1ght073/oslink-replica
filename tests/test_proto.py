@@ -381,7 +381,9 @@ if (mode === 'enc') {{
             return o
 
         dec_in = "\n".join(
-            base64.b64encode(rcpb.encode_msg(m)).decode() for m in FIXTURES)
+            f"{base64.b64encode(rcpb.encode_msg(m)).decode()} "
+            f"{json.dumps(stable_py(rcpb.decode_msg(rcpb.encode_msg(m))))}"
+            for m in FIXTURES)
         r = subprocess.run([NODE, str(harness), "dec"], input=dec_in,
                            capture_output=True, text=True, timeout=60)
         check("node dec harness runs", r.returncode == 0, r.stderr[:400])
