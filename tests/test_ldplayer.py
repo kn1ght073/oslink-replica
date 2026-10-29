@@ -200,6 +200,50 @@ check("ldconsole: fields mapped",
       infos and infos[1]["title"] == "LDPlayer-2"
       and infos[1]["adb_port"] == "5557", infos)
 
+# ── 11. detect_ldplayer port probing (column-drift regression) ──────────
+# Regression: some ldconsole builds report the guest WIDTH where the adb
+# port belongs (e.g. "1280"), and the agent used to trust it blindly ->
+# "cannot reach adb device 127.0.0.1:1280". detect_ldplayer now probes
+# the reported port plus 5555/5557/5556 and returns the one that answers.
+import types
+
+RUNNING_LIST2 = "0,LDPlayer,658554,658552,1,18216,23452,1280,1600x900\n"
+_probes, _orig_probe, _orig_find = [], ld.probe_adb, ld.find_ldconsole
+_orig_run = ld.subprocess.run
+try:
+    ld.find_ldconsole = lambda d=None: r"C:\LDPlayer\LDPlayer9\ldconsole.exe"
+    ld.subprocess.run = lambda *a, **k: types.SimpleNamespace(
+        stdout=RUNNING_LIST2)
+
+    def _fake_probe(addr, adb_bin=None):
+        _probes.append(addr)
+        return addr.endswith(":5555")
+    ld.probe_adb = _fake_probe
+    _probes.clear()
+    info = ld.detect_ldplayer(None)
+    check("detect: dead reported port falls back to probed 5555",
+          info is not None and info.adb == "127.0.0.1:5555", info)
+    check("detect: candidates probed in order (reported first)",
+          _probes == ["127.0.0.1:1280", "127.0.0.1:5555"], _probes)
+    check("detect: window title carried over",
+          info is not None and info.window == "LDPlayer", info)
+
+    ld.probe_adb = lambda addr, adb_bin=None: addr.endswith(":1280")
+    info2 = ld.detect_ldplayer(None)
+    check("detect: working reported port is kept",
+          info2 is not None and info2.adb == "127.0.0.1:1280", info2)
+
+    ld.probe_adb = lambda addr, adb_bin=None: False
+    info3 = ld.detect_ldplayer(None)
+    check("detect: all probes dead -> default 5555 endpoint",
+          info3 is not None and info3.adb == "127.0.0.1:5555", info3)
+
+    ld.find_ldconsole = lambda d=None: None
+    check("detect: no ldconsole -> None", ld.detect_ldplayer(None) is None)
+finally:
+    ld.probe_adb, ld.find_ldconsole = _orig_probe, _orig_find
+    ld.subprocess.run = _orig_run
+
 print()
 print(f"ldplayer: {len(PASS)} passed, {len(FAIL)} failed")
 sys.exit(1 if FAIL else 0)

@@ -97,6 +97,13 @@ knobs:
 
 ## Troubleshooting
 
+* **"cannot reach adb device 127.0.0.1:…" at startup** — the agent
+  probes the ldconsole-reported port **plus 5555/5557/5556** and uses the
+  first one that answers (some ldconsole builds report the guest *width*
+  where the port belongs, e.g. `1280`). If all are dead: make sure the
+  instance is **fully booted**, enable **ADB debugging** (LDPlayer settings
+  → Other settings → ADB debugging → Open local connection), and/or pass
+  the endpoint yourself: `--adb 127.0.0.1:5555`.
 * **"ldconsole.exe not found"** — pass `--ld-dir "C:\LDPlayer\LDPlayer9"`
   or set the adb endpoint manually: `--adb 127.0.0.1:5555`.
 * **"no multi-touch input device found"** — the guest's `getevent -pl`

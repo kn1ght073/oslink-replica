@@ -327,7 +327,10 @@ class AdbEvdevTouch:
                  adb_bin: str = None):
         self.adb = Adb(adb_addr, adb_bin)
         if not self.adb.connect():
-            raise RuntimeError(f"cannot reach adb device {adb_addr}")
+            raise RuntimeError(
+                f"cannot reach adb device {adb_addr} — is the emulator "
+                "booted and its ADB debugging enabled (LDPlayer settings)? "
+                "Override with --adb host:port (e.g. 127.0.0.1:5555)")
         self.guest_size = guest_size          # (w,h) override or None
         self.gw = self.gh = 0
         if guest_size:
@@ -478,7 +481,10 @@ class AdbInputTouch:
                  adb_bin: str = None):
         self.adb = Adb(adb_addr, adb_bin)
         if not self.adb.connect():
-            raise RuntimeError(f"cannot reach adb device {adb_addr}")
+            raise RuntimeError(
+                f"cannot reach adb device {adb_addr} — is the emulator "
+                "booted and its ADB debugging enabled (LDPlayer settings)? "
+                "Override with --adb host:port (e.g. 127.0.0.1:5555)")
         self.guest_size = guest_size
         self.gw = self.gh = 0
         if guest_size:
@@ -594,6 +600,11 @@ def parse_ldconsole_list2(out: str):
 
     Format: index,title,top_hwnd,bind_hwnd,android_started,pid,vbox_pid,adb_port
     (fields can be quoted; titles may contain GBK/UTF-8 Chinese).
+
+    NOTE: the column layout has drifted across ldconsole builds — some
+    report a number that is NOT a listening adb port (e.g. the guest
+    width) in that slot. Callers must treat adb_port as a CANDIDATE and
+    verify reachability (see probe_adb / detect_ldplayer).
     """
     infos = []
     for line in out.splitlines():
@@ -611,8 +622,27 @@ def parse_ldconsole_list2(out: str):
     return infos
 
 
-def detect_ldplayer(ld_dir: str = None) -> LDInfo | None:
-    """Best-effort: find a running LDPlayer instance and its adb endpoint."""
+def probe_adb(addr: str, adb_bin: str = None) -> bool:
+    """True if `addr` is an adb endpoint that answers a shell command."""
+    try:
+        a = Adb(addr, adb_bin)
+        if not a.connect():
+            return False
+        out = a.shell("echo ok", timeout=4)
+        return out.strip().endswith("ok")
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def detect_ldplayer(ld_dir: str = None, adb_bin: str = None) -> "LDInfo | None":
+    """Best-effort: find a running LDPlayer instance and its adb endpoint.
+
+    ldconsole's reported adb port is only a candidate (see the parsing
+    note above), so we probe it plus the classic emulator ports
+    (5555/5557/5556) and return the first endpoint that actually answers
+    an adb shell. If none do, we return the default 5555 endpoint anyway
+    (the caller's AdbEvdevTouch init will surface the actionable error).
+    """
     console = find_ldconsole(ld_dir)
     if not console:
         log.info("ldconsole.exe not found — using default adb 127.0.0.1:5555")
@@ -629,6 +659,23 @@ def detect_ldplayer(ld_dir: str = None) -> LDInfo | None:
         log.warning("LDPlayer installed but no running instance — start one")
         return None
     inst = running[0]
-    port = inst["adb_port"] or "5555"
-    return LDInfo(adb=f"127.0.0.1:{port}", window=inst["title"] or "LDPlayer",
+    reported = inst.get("adb_port") or ""
+    candidates = []
+    if reported.isdigit() and 1024 <= int(reported) <= 65535:
+        candidates.append(reported)
+    for p in ("5555", "5557", "5556"):
+        if p not in candidates:
+            candidates.append(p)
+    for port in candidates:
+        addr = f"127.0.0.1:{port}"
+        if probe_adb(addr, adb_bin):
+            if port != reported:
+                log.info("adb: ldconsole-reported port %r is not listening "
+                         "— using probed endpoint %s", reported, addr)
+            return LDInfo(adb=addr, window=inst["title"] or "LDPlayer",
+                          index=inst["index"], title=inst["title"], extra=inst)
+    log.warning("adb: no reachable endpoint among [%s] — is the instance "
+                "booted and ADB debugging enabled? Using default 5555; "
+                "override with --adb host:port", ", ".join(candidates))
+    return LDInfo(adb="127.0.0.1:5555", window=inst["title"] or "LDPlayer",
                   index=inst["index"], title=inst["title"], extra=inst)

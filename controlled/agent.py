@@ -1566,8 +1566,9 @@ if __name__ == "__main__":
                          "(SendInput/pyautogui/xdotool); adb / adb-evdev = "
                          "inject into an Android guest over ADB "
                          "(LDPlayer mode — see controlled/ldplayer.py)")
-    ap.add_argument("--adb", default="127.0.0.1:5555",
-                    help="adb endpoint of the Android guest (LDPlayer)")
+    ap.add_argument("--adb", default=None,
+                    help="adb endpoint of the Android guest, e.g. "
+                         "127.0.0.1:5555 (LDPlayer) — overrides detection")
     ap.add_argument("--adb-bin", default=None,
                     help="path to adb.exe (default: PATH, then LDPlayer's)")
     ap.add_argument("--guest-size", default=None,
@@ -1640,16 +1641,20 @@ if __name__ == "__main__":
     touch = None
     if args.ldplayer:
         from ldplayer import detect_ldplayer
-        info = detect_ldplayer(args.ld_dir)
+        info = detect_ldplayer(args.ld_dir, adb_bin=args.adb_bin)
         if info:
-            args.adb = info.adb
+            if args.adb is None:            # explicit --adb beats detection
+                args.adb = info.adb
             args.window = args.window or info.window
-            print(f"[agent] LDPlayer detected: {info.title!r} -> adb {info.adb}")
+            print(f"[agent] LDPlayer detected: {info.title!r} -> adb {args.adb}")
         else:
+            args.adb = args.adb or "127.0.0.1:5555"
             print("[agent] ldconsole not found/running — falling back to "
                   f"{args.adb} and window title {args.window!r}")
         if args.input == "auto":
             args.input = "adb-evdev"
+    if args.adb is None:                    # --input adb* without --ldplayer
+        args.adb = "127.0.0.1:5555"
     if args.input in ("adb", "adb-evdev"):
         from ldplayer import AdbEvdevTouch, AdbInputTouch
         guest = None
