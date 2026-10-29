@@ -10,7 +10,8 @@ nothing but a browser.
 
 ```
  phone browser ──WebRTC── agent.py (Windows PC)
-                        ├─ video: LDPlayer window crop (guest aspect)
+                        ├─ video: adb screenrecord INSIDE the guest
+                        │       (window overlap/minimize don't matter)
                         └─ input: ADB → LDPlayer guest (evdev multi-touch)
 ```
 
@@ -57,19 +58,30 @@ and video is still P2P phone↔PC whenever NAT allows.
 ## What `--ldplayer` does under the hood
 
 * runs `ldconsole list2` to find the running instance and its **adb port**
-  (falls back to `127.0.0.1:5555`),
-* crops capture to the **LDPlayer window's client rect** (refreshed every
-  frame — you can move/resize the window live), then fits it to the
-  **guest aspect ratio** from `wm size` (re-checked every 5 s, so rotating
-  a portrait game re-frames automatically),
+  (probes the reported port plus 5555/5557/5556 — see Troubleshooting),
+* **video (the important part)**: streams the guest display from INSIDE
+  the guest — `adb exec-out screenrecord --output-format=h264 -` → PyAV
+  decode → WebRTC. This is the original's architecture (its embedded
+  scrcpy reads the guest framebuffer): the stream keeps running when the
+  LDPlayer window is covered, loses focus or even gets minimized, and the
+  resolution is the clean guest resolution (no window chrome/letterbox).
+  `screenrecord` caps a single run at 180 s, so the agent restarts it
+  every 170 s — a ~0.5 s freeze at each seam, nothing more.
 * parses the guest's touch device from `getevent -pl` (slot protocol, ABS
   ranges) and injects touches as **raw `sendevent` batches** on a
   persistent ADB shell — ~2–6 ms per sample, i.e. 60 Hz-capable gestures.
+
+If the guest-side video cannot start (no `screenrecord` binary, ancient
+adb mangling the binary stream, …) the agent logs the reason and falls
+back to the old **window crop** (occlusion-sensitive) instead of dying;
+`--video guest` forces the guest path (hard failure if unavailable),
+`--video window` forces the crop.
 
 ## Manual flags (when you don't want the shorthand)
 
 | Flag | Meaning |
 |---|---|
+| `--video guest\|window\|auto` | video source: guest = `adb screenrecord` (default when ADB is up), window = host window crop (occlusion-sensitive) |
 | `--window LDPlayer` | crop to any window whose *title contains* this string (any app, not just LDPlayer) |
 | `--input adb-evdev` | the accurate multi-touch path (default with `--ldplayer`) |
 | `--input adb` | universal fallback: `input tap` / `input swipe` (single pointer, ~100 ms/event) |
@@ -102,12 +114,18 @@ It's worth understanding why some modes need ADB and others don't:
 1. **Host-level (no ADB)** — the agent injects with Windows `SendInput`,
    moving the real mouse cursor over the emulator window; LDPlayer itself
    translates host mouse events into guest touches (exactly like using
-   the PC mouse on the emulator). This is what plain desktop mode does,
-   and why it worked even with ADB debugging disabled. Limitation: one
-   pointer, and the host cursor must sit over the window.
+   the PC mouse on the emulator). This is what plain desktop mode does —
+   and, since the fallback fix, what `--ldplayer` degrades to when ADB
+   debugging is disabled: the agent stays up, video is the window crop,
+   and clicks are remapped into the window's screen rect (the window
+   must stay visible; cover it and clicks land on the covering app —
+   that is inherent to host-level injection, and it is why guest mode
+   wants ADB). Limitation: one pointer, host cursor must sit over the
+   window.
 2. **Guest-level (ADB)** — `--ldplayer` injects *inside* Android via
    adb: raw `sendevent` evdev batches (true multi-touch, 60 Hz-capable)
-   or the universal `input tap/swipe` fallback. Requires LDPlayer's
+   or the universal `input tap/swipe` fallback, and streams the video
+   from inside the guest (`adb screenrecord`). Requires LDPlayer's
    "ADB debugging → Open local connection".
 
 The ORIGINAL OSLink makes the same split: its emulator path pushes an
@@ -118,6 +136,14 @@ See `docs/OSLINK_WINDOWS_ANALYSIS.md` for the full map.
 
 ## Troubleshooting
 
+* **"guest video unavailable … falling back to window capture"** — the
+  `adb screenrecord` stream could not start on this guest. The agent
+  keeps working via the window crop (occlusion-sensitive). The reason is
+  in the log: adb error text, CR/LF corruption (ancient platform-tools —
+  update them), or a guest without `screenrecord`. Run
+  `py tools\lddiag.py` for a full guest-side diagnostic report.
+* **Video freezes ~0.5 s every ~3 minutes** — normal: `screenrecord`
+  caps each run at 180 s, so the agent restarts the stream every 170 s.
 * **"evdev touch plane unavailable … falling back to 'input tap'"** —
   the guest's `getevent -pl` reported no `ABS_MT_POSITION_X/Y` device
   (or in a format the parser doesn't know). The agent **stays up** on
@@ -153,9 +179,15 @@ See `docs/OSLINK_WINDOWS_ANALYSIS.md` for the full map.
 
 The original exe embeds a **scrcpy fork** (`ac_server`) that talks its own
 ADB protocol for both video and input. The replica deliberately uses only
-public interfaces — `mss` window capture instead of scrcpy's framebuffer
-socket, and shell-level `sendevent`/`input` instead of scrcpy's control
-socket — so it works on any emulator, not just LDPlayer, and stays easy to
-audit. Functionally: same guest-level multi-touch, same coordinate
-normalization, slightly higher input latency on the video-adjacent paths
-(none observable on taps).
+public interfaces — `adb exec-out screenrecord` instead of scrcpy's
+framebuffer socket (same in-guest capture, but capped at 180 s segments
+and a bit more latency), and shell-level `sendevent`/`input` instead of
+scrcpy's control socket — so it works on any emulator, not just LDPlayer,
+and stays easy to audit. Functionally: same guest-level multi-touch, same
+coordinate normalization, slightly higher input latency on the
+video-adjacent paths (none observable on taps). On guests that expose no
+touch evdev node (typical LDPlayer build: only mouse/keyboard devices in
+`getevent -pl`), evdev multi-touch is impossible and the agent uses
+`input tap` — single pointer, no pinch — which is a real difference from
+the original's injector; a future `scrcpy-server`-compatible injector
+could close that gap.

@@ -27,12 +27,16 @@ Run (Windows — the classic case, now 30 fps):
     python agent.py --server ws://<signaling-host>:8443 --room demo --token changeme-dev-token
     # smoother/sharper knobs: --fps 60 --bitrate 6000 --max-width 1920
 
-Run (Windows — LDPlayer "accurate control" mode: taps land inside the
-Android guest via ADB, video is cropped to the emulator window and fitted
-to the guest aspect, real multi-touch — see docs/SETUP_LDPLAYER.md):
+Run (Windows — LDPlayer "accurate control" mode: video is streamed from
+INSIDE the Android guest over adb screenrecord — window overlap/minimize
+don't matter, exactly like the original's embedded scrcpy — and taps land
+inside the guest via ADB with real multi-touch where the guest exposes a
+touch evdev node; see docs/SETUP_LDPLAYER.md):
     python agent.py --server ws://<host>:8443 --room demo --ldplayer
     # equivalent manual flags: --window LDPlayer --input adb-evdev \
     #     --adb 127.0.0.1:5555      (--input adb = input-tap fallback)
+    # --video window forces the old host-window crop (occlusion-sensitive)
+    # --video guest forces screenrecord video even without --ldplayer
 
 Run (macOS — first grant the terminal Screen Recording + Accessibility in
 System Settings > Privacy & Security, then):
@@ -234,18 +238,34 @@ if sys.platform == "win32":
         ctypes.windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
 
     class Injector:
-        """Windows implementation: absolute mouse, VK keys, unicode text."""
+        """Windows implementation: absolute mouse, VK keys, unicode text.
+
+        move_abs maps the video's normalized [0,1] coords onto the capture
+        REGION — the full screen by default, or the window's client rect
+        when the video is a window crop (set_region, driven by the capture
+        thread each grab) — so clicks land where the controller SEES them,
+        not at the same coords on the whole desktop."""
 
         def __init__(self, screen_w, screen_h):
             self.w, self.h = int(screen_w), int(screen_h)
+            u = ctypes.windll.user32
+            self._scr_w = u.GetSystemMetrics(0) or int(screen_w) or 1920
+            self._scr_h = u.GetSystemMetrics(1) or int(screen_h) or 1080
+            self.x0, self.y0 = 0, 0
+            self.span_w, self.span_h = self._scr_w, self._scr_h
 
         def resize(self, w, h):
             self.w, self.h = int(w), int(h)
 
+        def set_region(self, x, y, w, h):
+            """Capture-region origin/span in screen pixels (window crop)."""
+            self.x0, self.y0 = int(x), int(y)
+            self.span_w, self.span_h = max(2, int(w)), max(2, int(h))
+
         def move_abs(self, nx, ny):
-            # SendInput absolute coords are 0..65535 across the virtual desktop
-            x = int(max(0.0, min(1.0, nx)) * 65535)
-            y = int(max(0.0, min(1.0, ny)) * 65535)
+            x, y = abs_mouse_xy(nx, ny, self.x0, self.y0,
+                                self.span_w, self.span_h,
+                                self._scr_w, self._scr_h)
             _send_mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, x, y)
 
         def button(self, which, down):
@@ -420,6 +440,23 @@ else:
 
 # ───────────────────────── screen capture ─────────────────────────────
 
+def abs_mouse_xy(nx, ny, x0, y0, span_w, span_h, scr_w, scr_h):
+    """Normalized [0,1] coords within a capture REGION -> the 0..65535
+    absolute space SendInput uses for the whole screen.
+
+    (x0, y0) + (span_w, span_h) is the region's rect in screen pixels
+    (the window's client rect when the video is a window crop; 0,0 +
+    screen size otherwise, which reproduces the classic full-screen
+    mapping). Pure so it is unit-tested cross-platform. """
+    nx = min(1.0, max(0.0, float(nx)))
+    ny = min(1.0, max(0.0, float(ny)))
+    sw = max(1, int(scr_w))
+    sh = max(1, int(scr_h))
+    px = min(float(sw) - 1.0, max(0.0, x0 + nx * max(1, int(span_w) - 1)))
+    py = min(float(sh) - 1.0, max(0.0, y0 + ny * max(1, int(span_h) - 1)))
+    return int(px * 65535 / sw), int(py * 65535 / sh)
+
+
 if sys.platform != "win32":
     def find_window_client_rect(title_substr):     # stub — Windows only
         return None
@@ -447,6 +484,8 @@ class CaptureThread:
         self.frame = None                   # (bgra ndarray, w, h, ts)
         self.event = None                   # asyncio.Event (threadsafe set)
         self.on_resize = None
+        self.on_region = None               # injector.set_region (host input
+        self.region = None                  # + window crop); latest region
         self.w = self.h = 0
         self._running = False
         self._thread = None
@@ -493,6 +532,12 @@ class CaptureThread:
         # clamp to the monitor; mss explodes on empty/out-of-bounds regions
         width = max(2, min(width, mon["left"] + mon["width"] - left))
         height = max(2, min(height, mon["top"] + mon["height"] - top))
+        self.region = (left, top, width, height)
+        if self.on_region:      # keep host-input coordinate mapping fresh
+            try:
+                self.on_region(left, top, width, height)
+            except Exception:  # noqa: BLE001
+                pass
         return {"left": left, "top": top, "width": width, "height": height}
 
     def _run(self, loop):
@@ -589,9 +634,14 @@ class ScreenTrack(MediaStreamTrack):
             await asyncio.sleep(self._slot - now)
         self._slot += 1.0 / max(1, self.fps)
 
-        # 2) newest frame available? (with a fresh capture it already is)
+        # 2) newest frame available? (with a fresh capture it already is;
+        #    first frame may take seconds on the guest-video path —
+        #    screenrecord must boot MediaCodec on the emulator — so the
+        #    wait is generous until the first frame ever arrives)
         try:
-            await asyncio.wait_for(self.cap.event.wait(), timeout=1.0)
+            await asyncio.wait_for(self.cap.event.wait(),
+                                   timeout=8.0 if self.cap.frame is None
+                                   else 1.0)
         except asyncio.TimeoutError:
             if self.cap.frame is None:
                 raise MediaStreamError
@@ -976,14 +1026,15 @@ class AgentSession:
     position and fans the patches out to every viewer's roi channel.
     """
 
-    def __init__(self, ws, room, token, args, touch=None):
+    def __init__(self, ws, room, token, args, touch=None, guest_cap=None):
         self.ws = ws
         self.room = room
         self.token = token
         self.args = args
         self.touch = touch          # LDPlayer/Android touch injector
-        self.viewers = {}           # pid -> ViewerSession
-        self.injector = None        # ONE injector — it is one machine
+        self.guest_cap = guest_cap  # guest-side video (adb screenrecord);
+        self.viewers = {}           # pid -> ViewerSession — both survive
+        self.injector = None        # ONE injector — it is one machine  # reconnects
         self.shared_cap = None      # ONE capture — fans out to all tracks
         self.bitrate = int(getattr(args, "bitrate", 4000)) * 1000
         self.clip = make_port()    # ONE machine clipboard (task #18)
@@ -1063,7 +1114,14 @@ class AgentSession:
             v.track = PatternTrack(fps=self.args.fps,
                                    roi_sink=self._pattern_roi)
         else:
-            if self.shared_cap is None:
+            # Guest-side video (--ldplayer with ADB up): stream the guest
+            # display from INSIDE the guest — the original's architecture.
+            # shared_cap is aliased to it so the ROI plane and the
+            # stop-with-last-viewer lifecycle work unchanged; a later
+            # viewer reuses the same object (start() restarts its thread).
+            if self.guest_cap is not None:
+                self.shared_cap = self.guest_cap
+            elif self.shared_cap is None:
                 self.shared_cap = CaptureThread(
                     monitor=self.args.monitor,
                     window=getattr(self.args, "window", None),
@@ -1075,6 +1133,16 @@ class AgentSession:
             self.injector = Injector(screen_w=v.track.w or 1920,
                                      screen_h=v.track.h or 1080)
         v.track.on_resize = self.injector.resize
+        # Window-crop + HOST input (the ADB-less fallback): remap the
+        # video's [0,1] pointer coords into the window's screen rect so
+        # clicks land inside the LDPlayer window instead of at the same
+        # normalized position on the whole desktop. Guest paths inject
+        # inside Android and never need this.
+        if (self.touch is None and self.shared_cap is not None
+                and getattr(self.args, "window", None)
+                and self.shared_cap is not self.guest_cap
+                and hasattr(self.injector, "set_region")):
+            self.shared_cap.on_region = self.injector.set_region
         # ONE persistent handler per viewer — its seq bookkeeping drives
         # the input_ack / missing-list feedback (like MultiTouchRsp), in
         # that viewer's own seq space.
@@ -1490,7 +1558,7 @@ def backoff_delays(base: float = 1.0, factor: float = 1.7,
         d = min(d * factor, cap)
 
 
-async def main_async(args, touch=None):
+async def main_async(args, touch=None, guest_cap=None):
     """Agent entry: connect to signaling, serve viewers, and REJOIN forever.
 
     Task #18 polish (reconnect backoff tuning): the old loop was 60 fixed
@@ -1503,6 +1571,11 @@ async def main_async(args, touch=None):
         touch injector SURVIVES reconnects — it owns the ADB connection);
       * a connection that lasted >= 60 s resets the ladder (the server was
         healthy, whatever failed was a blip).
+
+    touch and guest_cap (the LDPlayer adb plane and the guest-side video
+    capture) are created ONCE in __main__ and passed to every session —
+    they own their ADB connection / screenrecord pipe and survive
+    reconnects; a fresh session only rebuilds WebRTC state.
     """
     import random
 
@@ -1524,7 +1597,7 @@ async def main_async(args, touch=None):
             continue
         try:
             await AgentSession(ws, args.room, args.token, args,
-                               touch=touch).run()
+                               touch=touch, guest_cap=guest_cap).run()
         except Exception as e:  # noqa: BLE001 — log, rejoin, never die
             log.warning("agent session ended: %s", e)
         finally:
@@ -1561,11 +1634,14 @@ if __name__ == "__main__":
                     help="crop capture to a window whose title contains this "
                          "string (e.g. \"LDPlayer\") instead of the monitor")
     ap.add_argument("--input", default="auto",
-                    choices=["auto", "adb", "adb-evdev"],
+                    choices=["auto", "adb", "adb-evdev", "win32"],
                     help="injection backend: auto = platform default "
                          "(SendInput/pyautogui/xdotool); adb / adb-evdev = "
                          "inject into an Android guest over ADB "
-                         "(LDPlayer mode — see controlled/ldplayer.py)")
+                         "(LDPlayer mode — see controlled/ldplayer.py); "
+                         "win32 = PostMessage mouse/key events at the "
+                         "LDPlayer window (no ADB, works while the window "
+                         "is covered; single pointer)")
     ap.add_argument("--adb", default=None,
                     help="adb endpoint of the Android guest, e.g. "
                          "127.0.0.1:5555 (LDPlayer) — overrides detection")
@@ -1574,8 +1650,19 @@ if __name__ == "__main__":
     ap.add_argument("--guest-size", default=None,
                     help="guest resolution override WxH (default: `wm size`)")
     ap.add_argument("--ldplayer", action="store_true",
-                    help="LDPlayer shorthand: window crop + guest-aspect fit "
-                         "+ ldconsole adb autodetect + adb-evdev multi-touch")
+                    help="LDPlayer shorthand: guest-side video via adb "
+                         "screenrecord + ldconsole adb autodetect + "
+                         "adb-evdev multi-touch; degrades to window crop + "
+                         "host input when ADB is off")
+    ap.add_argument("--video", choices=["auto", "guest", "window"],
+                    default="auto",
+                    help="video source for the LDPlayer/ADB path: guest = "
+                         "stream the Android display from INSIDE the guest "
+                         "via `adb screenrecord` (survives window overlap "
+                         "and minimize — what the original does); window = "
+                         "crop the host window (occlusion-sensitive); "
+                         "auto = guest when the ADB device is reachable, "
+                         "else window")
     ap.add_argument("--ld-dir", default=None,
                     help="LDPlayer install dir (to find ldconsole.exe)")
     ap.add_argument("--stun", action="append", default=None,
@@ -1639,6 +1726,13 @@ if __name__ == "__main__":
             args.codec = "h264"
 
     input_was_auto = (args.input == "auto")   # before --ldplayer rewrites it
+    guest = None
+    if args.guest_size:
+        try:
+            w_, h_ = args.guest_size.lower().split("x")
+            guest = (int(w_), int(h_))
+        except ValueError:
+            sys.exit("--guest-size must look like 1280x720")
     touch = None
     if args.ldplayer:
         from ldplayer import detect_ldplayer
@@ -1658,18 +1752,89 @@ if __name__ == "__main__":
         args.adb = "127.0.0.1:5555"
     if args.input in ("adb", "adb-evdev"):
         from ldplayer import build_touch
-        guest = None
-        if args.guest_size:
-            try:
-                w_, h_ = args.guest_size.lower().split("x")
-                guest = (int(w_), int(h_))
-            except ValueError:
-                sys.exit("--guest-size must look like 1280x720")
-        touch, plane = build_touch(
-            adb_addr=args.adb, guest_size=guest, adb_bin=args.adb_bin,
-            prefer_evdev=(args.input == "adb-evdev"),
-            allow_fallback=input_was_auto)   # auto (--ldplayer) degrades,
-        print(f"[agent] input plane -> {plane} @ {args.adb}")  # explicit dies
+        try:
+            touch, plane = build_touch(
+                adb_addr=args.adb, guest_size=guest, adb_bin=args.adb_bin,
+                prefer_evdev=(args.input == "adb-evdev"),
+                allow_fallback=input_was_auto)   # auto (--ldplayer) degrades,
+            print(f"[agent] input plane -> {plane} @ {args.adb}")  # explicit dies
+        except Exception as e:
+            if not input_was_auto:                # explicit --input: stay loud
+                raise
+            # auto (--ldplayer): ADB is off — degrade by fidelity, instead
+            # of dying: 1) win32 window messages (occlusion-immune, no ADB,
+            # exactly how background-control tools drive LDPlayer),
+            # 2) host SendInput (clicks land on whatever is on top).
+            print(f"[agent] ADB input unavailable: {e}")
+            if sys.platform == "win32":
+                try:
+                    import win32io
+                    touch = win32io.Win32InputPlane(
+                        args.window or "LDPlayer", guest_size=guest)
+                    if getattr(args, "pad_profile", "auto") == "auto":
+                        args.pad_profile = "desktop"   # VKs, not KEYCODEs
+                    if args.video == "auto":
+                        args.video = "window"   # screenrecord needs ADB too
+                    print("[agent] degrading to win32 window-message "
+                          "input — clicks reach the LDPlayer window even "
+                          "when other programs cover it (single pointer, "
+                          "no pinch; un-minimize the window to resume)")
+                except RuntimeError as e2:
+                    print(f"[agent] win32 input unavailable: {e2}")
+            if touch is None:
+                print("[agent] degrading to HOST input (SendInput over the "
+                      "LDPlayer window) — the window must stay visible and "
+                      "unobstructed; enable ADB debugging in the emulator "
+                      "settings for in-guest control (original behavior)")
+    if args.input == "win32":
+        if sys.platform != "win32":
+            sys.exit("--input win32 requires Windows")
+        import win32io
+        try:
+            touch = win32io.Win32InputPlane(args.window or "LDPlayer",
+                                            guest_size=guest)
+        except RuntimeError as e:
+            sys.exit(f"[agent] win32 input failed: {e}")
+        if getattr(args, "pad_profile", "auto") == "auto":
+            args.pad_profile = "desktop"           # VKs, not KEYCODEs
+        if args.video == "guest":
+            print("[agent] note: --input win32 with --video guest mixes "
+                  "coordinate spaces unless the window client area equals "
+                  "the guest resolution 1:1")
+        print(f"[agent] input plane -> win32 window messages "
+              f"(target: {args.window or 'LDPlayer'!r})")
+
+    # ── video source: guest-side (adb screenrecord) vs window crop ──────
+    guest_cap = None
+    want_guest = (args.video == "guest" or
+                  (args.video == "auto" and args.ldplayer
+                   and touch is not None))
+    if want_guest and args.test_pattern:
+        sys.exit("--video guest and --test-pattern are mutually exclusive")
+    if want_guest and not args.ldplayer and args.input not in ("adb", "adb-evdev"):
+        sys.exit("--video guest needs --ldplayer (or --input adb*) for "
+                 "coordinate mapping; it is not a desktop mode")
+    if want_guest:
+        from guest_video import GuestCaptureThread, pick_record_size
+        gw, gh = (getattr(touch, "gw", 0), getattr(touch, "gh", 0)) \
+            if touch is not None else (0, 0)
+        cap = GuestCaptureThread(
+            adb_addr=args.adb, adb_bin=args.adb_bin,
+            size=pick_record_size(gw, gh, args.max_width))
+        print(f"[agent] guest video: probing adb screenrecord @ {args.adb}…")
+        cap.start()                     # no loop yet — probe via `ready`
+        if cap.ready.wait(timeout=10.0):
+            print(f"[agent] guest video OK — streaming the guest display "
+                  f"({cap.w}x{cap.h}) from inside the guest; window overlap "
+                  f"and minimize no longer matter (original behavior)")
+            guest_cap = cap             # reused by every session/reconnect
+        else:
+            cap.stop()
+            reason = cap.error or "no frame decoded within 10 s"
+            if args.video == "guest":
+                sys.exit(f"guest video failed: {reason}")
+            print(f"[agent] guest video unavailable ({reason}) — falling "
+                  f"back to window capture (occlusion-sensitive)")
 
     tune_encoder_defaults(args.bitrate * 1000, args.fps)
-    asyncio.run(main_async(args, touch))
+    asyncio.run(main_async(args, touch, guest_cap=guest_cap))

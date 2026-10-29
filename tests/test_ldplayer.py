@@ -63,6 +63,65 @@ check("pick_touch_device prefers mt device",
       (ld.pick_touch_device(devs) or {}).get("path") == "/dev/input/event5")
 check("pick_touch_device on empty list", ld.pick_touch_device([]) is None)
 
+# Regression (real device, 2026-10-30): AOSP getevent.c prints an INDEX —
+# "add device 1: /dev/input/event4" — and the old regex ("add device:")
+# matched nothing on real hardware while the (wrong-format) fixtures here
+# stayed green. Accept BOTH spellings.
+GETEVENT_REAL = """add device 1: /dev/input/event4
+  name:     "mouse"
+  events:
+    KEY (0001): BTN_MOUSE             BTN_RIGHT             BTN_MIDDLE
+    REL (0002): REL_X                 REL_Y                 REL_WHEEL
+  input props:
+    INPUT_PROP_DIRECT
+
+add device 2: /dev/input/event3
+  name:     "gpio"
+  events:
+    KEY (0001): KEY_VOLUMEDOWN        KEY_VOLUMEUP
+    SW  (0005): SW_LID
+
+add device 3: /dev/input/event2
+  name:     "input"
+  events:
+    KEY (0001): KEY_ESC               KEY_1                 KEY_Q
+
+add device 4: /dev/input/event1
+  name:     "vbox touchscreen"
+  events:
+    KEY (0001): BTN_TOUCH
+    ABS (0003): ABS_MT_SLOT           : value 0, min 0, max 9
+                 ABS_MT_POSITION_X    : value 0, min 0, max 1280
+                 ABS_MT_POSITION_Y    : value 0, min 0, max 720
+                 ABS_MT_TRACKING_ID   : value 0, min 0, max 65535
+"""
+devs_real = ld.parse_getevent_pl(GETEVENT_REAL)
+check("getevent real format: parses 'add device N:'",
+      [d["path"] for d in devs_real] == ["/dev/input/event1"],
+      str([d["path"] for d in devs_real]))
+check("getevent real format: abs ranges parsed",
+      bool(devs_real) and devs_real[0]["abs"].get("x") == (0, 1280)
+      and devs_real[0]["abs"].get("y") == (0, 720))
+check("getevent real format: slot+tracking seen",
+      bool(devs_real) and devs_real[0]["slot"] and devs_real[0]["tracking_id"])
+
+# LDPlayer-realistic: some guests expose NO ABS_MT device at all (mouse
+# with INPUT_PROP_DIRECT only). The parser must report zero usable
+# devices (evdev plane then degrades to `input tap` / win32).
+LD_NO_MT = """add device 1: /dev/input/event4
+  name:     "mouse"
+  events:
+    KEY (0001): BTN_MOUSE
+    REL (0002): REL_X                 REL_Y
+
+add device 2: /dev/input/event2
+  name:     "input"
+  events:
+    KEY (0001): KEY_ESC               KEY_1
+"""
+check("getevent: LDPlayer no-MT guest -> zero touch devices",
+      ld.parse_getevent_pl(LD_NO_MT) == [])
+
 # ── 3. coordinate math ─────────────────────────────────────────────────
 check("guest_xy maps normalized to pixels",
       ld.guest_xy(0.5, 0.5, 1280, 720) == (640, 359)

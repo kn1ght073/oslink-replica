@@ -17,6 +17,12 @@ echo
 echo "== LDPlayer input plane (adb/evdev) =="
 "$PY" test_ldplayer.py
 echo
+echo "== guest-side video plane (adb screenrecord + window-origin input) =="
+"$PY" test_guest_video.py
+echo
+echo "== win32 ADB-free input plane (PostMessage geometry) =="
+"$PY" test_win32io.py
+echo
 echo "== TURN plumbing (credentials + client merge) =="
 "$PY" test_turn.py
 echo

@@ -5,7 +5,7 @@
 > done, what is next, and how to resume*. It is committed together with every
 > meaningful change, so the state survives resets.
 
-**Last updated:** 2026-10-29 16:20 UTC · HEAD at update: this commit
+**Last updated:** 2026-10-29 18:30 UTC · HEAD at update: this commit
 
 ---
 
@@ -76,6 +76,7 @@ input over an ordered datachannel. Full architecture:
 | 16b | **Gamepad mapping** — full XInput path mirroring the original's `VirtualPadKeyEventReq`: `proto/remotecontrol.proto` adds `GAMEPAD=27` + `Gamepad` body field 25 (buttons bitmap = the original's PadButtonsValue, two 0–255 triggers, four sint32 thumbs — **zigzag varint** implemented in `rcpb.py` AND the JS codec, byte-identical); web controller: Gamepad API polling (rAF, 60 Hz) → quantized snapshots sent **only on state change** (sticks 1/32 steps, triggers 16 steps — a still pad costs zero messages), `pad: N` header tag, `gamepadconnected/disconnected` handling, view-only + unplug → zeroed release frames; agent: `controlled/gamepad.py` `GamepadMapper` — bitmap diff (one event per transition, no auto-repeat), Schmitt triggers for sticks (>0.50 press / <0.35 release) and triggers (64/32), per-device state, `android` profile (KEYCODE_BUTTON_A…/DPAD via the ADB path — the LDPlayer guest sees a controller) or `desktop` profile (WASD layout via SendInput/pyautogui), `--pad-profile auto|android|desktop` (auto: android with `--ldplayer`); `_drop_viewer` releases a vanished controller's held pad keys (nothing sticks); `tests/test_gamepad.py` (74 checks): zigzag goldens, roundtrips, clamping, hysteresis/no-chatter, multi-device isolation, InputHandler routing, drop-release, node byte-parity, **real e2e: 200 binary pad frames through a live agent → acked in its seq space** | this commit | suite went 266 → 342 |
 | 16c | **ROI quality regions** — the fovea patch plane (per-MB QP is unreachable through PyAV, so a side plane carries the quality): `controlled/roi.py` `RoiStream` crops the region under the pointer from the LATEST captured frame at NATIVE resolution (pre-downscale — sharper than the base stream even when `--max-width` caps it), JPEG via PyAV mjpeg (monotonic pts — PyAV rejects a repeated pts with EINVAL), 60 Hz tick with cadence rules (move ≥16 px → patch now, rate cap 12/s; dwell → 250 ms refresh; idle > 2 s → silence; `is_wanted` gates everything → zero cost when idle); dedicated **`roi` datachannel** (unordered + maxPacketLifeTime 500 ms — a stale patch is dropped instead of retransmitted, and the ordered input channel is never head-of-line blocked by patch bytes), created by the agent so DCEP opens it browser-side; proto `RoiPatch` (type 28, body field 26; empty-bytes omission so the JS codec stays byte-identical); pointer position rides along with every touch/wheel event (`InputHandler.on_pointer`); ONE RoiStream fans out to every viewer's roi channel (#16a-friendly); web: `#roi` canvas composited over the letterboxed video rect (DPR-aware), 400 ms TTL, async `createImageBitmap` decode, `?roi=0` opt-out; agent flags `--roi/--no-roi --roi-size --roi-qscale`; `tests/test_roi.py` (38 checks): wire codec roundtrips + hand-derived golden + truncated-body rejection, **node byte-identical JS interop**, fake-clock cadence/clamp/even-size/pixel-truth unit, **two real e2e** (JSON mode → pb switch, patch follows the pointer 0.75→x=800 / 0.25→x=160, input_ack still lands while patches flow, `--no-roi` opens no channel at all) | `85c3884` | suite went 342 → 382 |
 | 15g | **H.265 bounded GOP** — x265's default keyint is 250 (~8 s at 30 fps), so a viewer that misses a PLI on a lossy path stares at reference garbage for up to 8 s; the encoder now pins `keyint=60` in x265-params (worst case 2 s at 30 fps / 1 s at 60 fps, <3% bitrate cost on screen content); `test_video.py` +2 checks: depayload 75 frames of RTP back to Annex-B and assert the first frame is an IRAP (forced keyframe honored) and a second RAP lands within the bounded GOP | `85c3884` | video suite 37 → 39 |
+| 19 | **Guest-side video + robust ADB-off fallback** (fixes the user's "another window covers LDPlayer and I lose the stream" report): `controlled/guest_video.py` streams the Android display from INSIDE the guest — `adb exec-out screenrecord --output-format=h264 -` → PyAV decode → BGRA latest-slot (CaptureThread-shaped: same `frame/event/w/h/on_resize/start/stop`, so ScreenTrack + ROI + multi-view planes consume it unchanged) — the ORIGINAL's architecture (its embedded scrcpy reads the guest framebuffer; window overlap/minimize/focus are irrelevant); segments restart every 170 s (screenrecord's 180 s cap; early exits are rate-limited so a crashing guest can't spin-loop), startup probe (10 s to first frame) falls back to the window crop with a self-diagnostics message (adb error text / CR-LF-mangling detection / stderr tail); agent `--video auto\|guest\|window` + `AgentSession(guest_cap=…)` reuses one capture across sessions/reconnects (like touch); `--ldplayer` with ADB debugging OFF no longer crashes — it degrades to window crop + HOST input with window-rect coordinate remapping (`abs_mouse_xy` + `CaptureThread.on_region` → `Injector.set_region`, win32); `tools/lddiag.py` full guest diagnostic script (ldconsole, endpoint probe, wm size, getevent summary, live 4 s screenrecord capture + decode count); `tests/test_guest_video.py` 36 checks (argv builder, record-size math, Annex-B detection, mouse remap goldens, fake-popen/container e2e of probe/restart/failure/diagnostics); `docs/SETUP_LDPLAYER.md` rewritten around the guest video path | this commit | suite 421 → 457 |
 
 ### 🔲 Next up (in priority order)
 
@@ -106,7 +107,7 @@ input over an ordered datachannel. Full architecture:
 
 ## 3. Verification status
 
-- **382 automated checks** (`cd tests && ./run_all.sh`) — all green on the
+- **457 automated checks** (`cd tests && ./run_all.sh`) — all green on the
   current HEAD in the dev sandbox (Python 3.11+, aiortc 1.15, aioice 0.10,
   aiohttp 3.13).  Note: the interim wip commit `b674910` had captured a
   half-finished edit to the proto interop check (Python side tried to
@@ -114,9 +115,11 @@ input over an ordered datachannel. Full architecture:
   re-verified after the sandbox reset + dependency reinstall, then grew
   226 → 251 with the H.265 section (25 new checks incl. a real HEVC
   negotiation e2e), 251 → 266 with multi-view (15 new checks incl. a
-  real two-viewer e2e), and 266 → 342 with the gamepad section (74 new
+  real two-viewer e2e), 266 → 342 with the gamepad section (74 new
   checks incl. the zigzag codec goldens + a real binary-pad-frame e2e
-  against a live agent; test_proto grew 71 → 73 with two pad fixtures).
+  against a live agent; test_proto grew 71 → 73 with two pad fixtures),
+  342 → 421 with the ldplayer probe/fallback regressions + ROI, and
+  421 → 457 with the guest-video plane (36 new checks).
   `test_e2e.py` does a real WebRTC handshake; `test_tls.py`
   runs the same stack over https/wss with a pinned self-signed cert;
   `test_turn.py` verifies coturn REST credentials + the client merge rules;
