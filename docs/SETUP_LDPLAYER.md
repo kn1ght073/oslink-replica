@@ -95,8 +95,40 @@ knobs:
   less than 30 fps, check the agent log line `video: WxH -> N fps sent`
   to see whether capture or the network is the limiter.
 
+## Two ways input reaches LDPlayer (and what the original does)
+
+It's worth understanding why some modes need ADB and others don't:
+
+1. **Host-level (no ADB)** — the agent injects with Windows `SendInput`,
+   moving the real mouse cursor over the emulator window; LDPlayer itself
+   translates host mouse events into guest touches (exactly like using
+   the PC mouse on the emulator). This is what plain desktop mode does,
+   and why it worked even with ADB debugging disabled. Limitation: one
+   pointer, and the host cursor must sit over the window.
+2. **Guest-level (ADB)** — `--ldplayer` injects *inside* Android via
+   adb: raw `sendevent` evdev batches (true multi-touch, 60 Hz-capable)
+   or the universal `input tap/swipe` fallback. Requires LDPlayer's
+   "ADB debugging → Open local connection".
+
+The ORIGINAL OSLink makes the same split: its emulator path pushes an
+embedded scrcpy fork (`ac_server`) into the guest over ADB for
+video+input, and its real-PC path uses signed virtual-HID kernel
+drivers (LdVKbd/LdVMou) — the thing this replica deliberately avoids.
+See `docs/OSLINK_WINDOWS_ANALYSIS.md` for the full map.
+
 ## Troubleshooting
 
+* **"evdev touch plane unavailable … falling back to 'input tap'"** —
+  the guest's `getevent -pl` reported no `ABS_MT_POSITION_X/Y` device
+  (or in a format the parser doesn't know). The agent **stays up** on
+  `input tap`: single pointer, taps/drags/keys work, pinch does not.
+  The log prints the guest's raw device tree — paste that WARNING block
+  into a bug report so the parser can be taught your build's format.
+  Capture it manually with:
+  `adb -s 127.0.0.1:5555 shell getevent -pl`
+* **Explicit `--input adb-evdev` refusing to start** — same root cause,
+  but the explicit flag fails loudly instead of degrading (that's
+  intentional; use plain `--ldplayer` for auto-degradation).
 * **"cannot reach adb device 127.0.0.1:…" at startup** — the agent
   probes the ldconsole-reported port **plus 5555/5557/5556** and uses the
   first one that answers (some ldconsole builds report the guest *width*
@@ -106,11 +138,6 @@ knobs:
   the endpoint yourself: `--adb 127.0.0.1:5555`.
 * **"ldconsole.exe not found"** — pass `--ld-dir "C:\LDPlayer\LDPlayer9"`
   or set the adb endpoint manually: `--adb 127.0.0.1:5555`.
-* **"no multi-touch input device found"** — the guest's `getevent -pl`
-  didn't report an ABS_MT device (very unusual for LDPlayer). Switch to
-  `--input adb` while you investigate; on stock Android images the touch
-  device exists but `/dev/input` may need root — LDPlayer's adbd is root
-  by default, so this should not happen.
 * **Taps feel offset** — you are running `--input adb*` **without** the
   window crop and the emulator window is not where the video shows it.
   Use `--ldplayer`, or add `--window LDPlayer`.

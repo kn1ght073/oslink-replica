@@ -343,12 +343,32 @@ class AdbEvdevTouch:
 
     # -- setup --------------------------------------------------------------
     def _startup(self):
-        out = self.adb.shell("getevent -pl")
+        out = self.adb.shell("getevent -pl") or ""
         devs = parse_getevent_pl(out)
         self.dev = pick_touch_device(devs)
         if not self.dev:
-            raise RuntimeError("no multi-touch input device found in "
-                               "`getevent -pl` output")
+            # Self-diagnose: dump the guest's ACTUAL device tree so the
+            # report can be pasted as-is. Two very different causes:
+            # (a) adb returned nothing (guest half-booted / wrong device)
+            # (b) devices listed but none expose ABS_MT_POSITION_X/Y —
+            #     an output-format drift we can adapt the parser to.
+            raw = out.strip()
+            shown = raw if len(raw) <= 3000 else raw[:3000] + \
+                f"… (+{len(raw) - 3000} chars)"
+            log.warning("getevent -pl raw output (paste this in a bug "
+                        "report):\n%s", shown or "<EMPTY>")
+            n = len([l for l in out.splitlines() if "add device:" in l])
+            if n == 0:
+                hint = ("adb shell returned no device list — is the guest "
+                        "fully booted? Check:  adb -s %s shell getevent -pl"
+                        % self.adb.addr)
+            else:
+                hint = ("%d input device(s) listed but none report "
+                        "ABS_MT_POSITION_X/Y — capture and report:  "
+                        "adb -s %s shell getevent -pl"
+                        % (n, self.adb.addr))
+            raise RuntimeError("no multi-touch input device found (%s)"
+                               % hint)
         if not (self.gw and self.gh):
             self.refresh_guest_size()
         log.info("evdev touch device: %s abs=%s slot=%s tracking=%s guest=%dx%d",
@@ -679,3 +699,30 @@ def detect_ldplayer(ld_dir: str = None, adb_bin: str = None) -> "LDInfo | None":
                 "override with --adb host:port", ", ".join(candidates))
     return LDInfo(adb="127.0.0.1:5555", window=inst["title"] or "LDPlayer",
                   index=inst["index"], title=inst["title"], extra=inst)
+
+
+def build_touch(adb_addr: str = "127.0.0.1:5555", guest_size=None,
+                adb_bin: str = None, prefer_evdev: bool = True,
+                allow_fallback: bool = False):
+    """Construct the guest touch injector, degrading gracefully.
+
+    Returns (injector, plane_name) where plane_name is "adb-evdev" or
+    "adb (input tap fallback)". With prefer_evdev the accurate raw-evdev
+    plane is tried first; if its startup fails (guest reports no ABS_MT
+    device, getevent format drift, …) and allow_fallback is set — which
+    the agent enables when --ldplayer auto-selected the input backend —
+    we log the reason and fall back to the universal `input tap` plane
+    (single pointer, ~100 ms/event) instead of dying. An EXPLICIT
+    --input adb-evdev keeps allow_fallback=False so failures are loud
+    (the diagnostics in the log are what we need in a bug report).
+    """
+    if prefer_evdev:
+        try:
+            return AdbEvdevTouch(adb_addr, guest_size, adb_bin), "adb-evdev"
+        except Exception as e:  # noqa: BLE001 — degrade or re-raise
+            if not allow_fallback:
+                raise
+            log.warning("evdev touch plane unavailable (%s)\n"
+                        "falling back to 'input tap' — single pointer, "
+                        "taps/drags/keys still work; pinch does not", e)
+    return AdbInputTouch(adb_addr, guest_size, adb_bin), "adb (input tap)"

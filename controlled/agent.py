@@ -1638,6 +1638,7 @@ if __name__ == "__main__":
             print("[agent] codec: libx265 unavailable — staying on H.264")
             args.codec = "h264"
 
+    input_was_auto = (args.input == "auto")   # before --ldplayer rewrites it
     touch = None
     if args.ldplayer:
         from ldplayer import detect_ldplayer
@@ -1656,7 +1657,7 @@ if __name__ == "__main__":
     if args.adb is None:                    # --input adb* without --ldplayer
         args.adb = "127.0.0.1:5555"
     if args.input in ("adb", "adb-evdev"):
-        from ldplayer import AdbEvdevTouch, AdbInputTouch
+        from ldplayer import build_touch
         guest = None
         if args.guest_size:
             try:
@@ -1664,9 +1665,11 @@ if __name__ == "__main__":
                 guest = (int(w_), int(h_))
             except ValueError:
                 sys.exit("--guest-size must look like 1280x720")
-        cls = AdbEvdevTouch if args.input == "adb-evdev" else AdbInputTouch
-        touch = cls(adb_addr=args.adb, guest_size=guest, adb_bin=args.adb_bin)
-        print(f"[agent] input plane -> {args.input} @ {args.adb}")
+        touch, plane = build_touch(
+            adb_addr=args.adb, guest_size=guest, adb_bin=args.adb_bin,
+            prefer_evdev=(args.input == "adb-evdev"),
+            allow_fallback=input_was_auto)   # auto (--ldplayer) degrades,
+        print(f"[agent] input plane -> {plane} @ {args.adb}")  # explicit dies
 
     tune_encoder_defaults(args.bitrate * 1000, args.fps)
     asyncio.run(main_async(args, touch))

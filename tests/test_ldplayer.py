@@ -111,6 +111,7 @@ class FakeAdb:
     # signature mirrors the real Adb(addr, adb_bin=None)
     def __init__(self, addr=None, adb_bin=None,
                  wm="Physical size: 1280x720\n", gev=GETEVENT_SAMPLE):
+        self.addr = addr
         self.lines, self.wm, self.gev = [], wm, gev
     def connect(self):
         return True
@@ -243,6 +244,72 @@ try:
 finally:
     ld.probe_adb, ld.find_ldconsole = _orig_probe, _orig_find
     ld.subprocess.run = _orig_run
+
+# ── 12. evdev startup self-diagnosis (empty / drifted getevent) ─────────
+NO_MT_OUTPUT = ('add device: /dev/input/event2\n'
+                '  name:     "VirtualKbd"\n'
+                '  events:\n'
+                '    KEY (0001): KEY_HOME\n')
+
+class FakeAdbEmpty(FakeAdb):
+    def __init__(self, addr=None, adb_bin=None):
+        super().__init__(addr, adb_bin, gev="")
+
+class FakeAdbNoMt(FakeAdb):
+    def __init__(self, addr=None, adb_bin=None):
+        super().__init__(addr, adb_bin, gev=NO_MT_OUTPUT)
+
+ld.Adb = FakeAdbEmpty
+try:
+    try:
+        ld.AdbEvdevTouch(adb_addr="fake:1", guest_size=(1280, 720))
+        check("evdev diag: empty getevent raises", False)
+    except RuntimeError as e:
+        check("evdev diag: empty getevent raises",
+              "no device list" in str(e), str(e))
+
+    ld.Adb = FakeAdbNoMt
+    try:
+        ld.AdbEvdevTouch(adb_addr="fake:1", guest_size=(1280, 720))
+        check("evdev diag: devices-but-no-MT raises", False)
+    except RuntimeError as e:
+        check("evdev diag: devices-but-no-MT raises",
+              "1 input device(s)" in str(e), str(e))
+finally:
+    ld.Adb = orig_adb
+
+# ── 13. build_touch graceful degradation ────────────────────────────────
+class _Boom:
+    def __init__(self, *a, **k):
+        raise RuntimeError("no multi-touch input device found (boom)")
+
+_orig_ev, _orig_in = ld.AdbEvdevTouch, ld.AdbInputTouch
+try:
+    ld.Adb = FakeAdb                      # evdev + input-tap both work
+    t, name = ld.build_touch("fake:1", (1280, 720))
+    check("build_touch: evdev preferred when it works",
+          name == "adb-evdev" and isinstance(t, _orig_ev), name)
+    t.close()
+
+    ld.AdbEvdevTouch = _Boom              # evdev plane dies...
+    t, name = ld.build_touch("fake:1", (1280, 720), allow_fallback=True)
+    check("build_touch: fallback engages when allowed",
+          name == "adb (input tap)" and isinstance(t, _orig_in), name)
+    t.close()
+
+    try:
+        ld.build_touch("fake:1", (1280, 720), allow_fallback=False)
+        check("build_touch: explicit evdev fails loudly", False)
+    except RuntimeError:
+        check("build_touch: explicit evdev fails loudly", True)
+
+    t, name = ld.build_touch("fake:1", (1280, 720), prefer_evdev=False)
+    check("build_touch: prefer_evdev=False -> input tap directly",
+          name == "adb (input tap)" and isinstance(t, _orig_in), name)
+    t.close()
+finally:
+    ld.AdbEvdevTouch, ld.AdbInputTouch = _orig_ev, _orig_in
+    ld.Adb = orig_adb
 
 print()
 print(f"ldplayer: {len(PASS)} passed, {len(FAIL)} failed")
