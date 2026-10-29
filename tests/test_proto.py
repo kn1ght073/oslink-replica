@@ -390,12 +390,14 @@ if (mode === 'enc') {{
         outs = r.stdout.strip().splitlines()
         dec_ok, dec_bad = len(outs) == len(FIXTURES), "count mismatch"
         for m, line in zip(FIXTURES, outs):
+            # The harness prints "ok" on a deep-equal match (number-tolerant,
+            # e.g. 0 vs 0.0) and the decoded JSON otherwise.
+            if line == "ok":
+                continue
             try:
-                got = json.loads(line)
-                want = stable_py(rcpb.decode_msg(rcpb.encode_msg(m)))
-                if got != want:               # 0 == 0.0 in Python: int/float
-                    dec_ok = False            # text form must not matter
-                    dec_bad = f"{m['type']}: {line[:160]}"
+                json.loads(line)           # mismatch diagnostic path —
+                dec_ok = False             # the harness already said differs
+                dec_bad = f"{m['type']}: JS decode differs: {line[:160]}"
             except Exception as e:  # noqa: BLE001
                 dec_ok, dec_bad = False, f"{m['type']}: {e!r} {line[:120]}"
         check("Python-encoded frames decode identically in JS", dec_ok, dec_bad)

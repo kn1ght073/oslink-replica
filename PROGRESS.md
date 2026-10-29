@@ -5,7 +5,7 @@
 > done, what is next, and how to resume*. It is committed together with every
 > meaningful change, so the state survives resets.
 
-**Last updated:** 2026-10-29 11:35 UTC · HEAD at update: this commit
+**Last updated:** 2026-10-29 13:15 UTC · HEAD at update: this commit
 
 ---
 
@@ -99,7 +99,10 @@ input over an ordered datachannel. Full architecture:
 
 - **226 automated checks** (`cd tests && ./run_all.sh`) — all green on the
   current HEAD in the dev sandbox (Python 3.11+, aiortc 1.15, aioice 0.10,
-  aiohttp 3.13).  `test_e2e.py` does a real WebRTC handshake; `test_tls.py`
+  aiohttp 3.13).  Note: the interim wip commit `b674910` had captured a
+  half-finished edit to the proto interop check (Python side tried to
+  JSON-parse the JS harness's `"ok"` line) — fixed this commit; suite
+  re-verified 226/226 after the sandbox reset + dependency reinstall.  `test_e2e.py` does a real WebRTC handshake; `test_tls.py`
   runs the same stack over https/wss with a pinned self-signed cert;
   `test_turn.py` verifies coturn REST credentials + the client merge rules;
   `test_mini_turn.py` runs the **real relay data plane** (RFC 5766
