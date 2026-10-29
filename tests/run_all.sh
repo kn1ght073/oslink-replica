@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# run_all.sh — full test suite for the oslink replica.
+#   ./run_all.sh                     (uses python3; needs aiohttp + aiortc + av + numpy)
+#   PYTHON=python3.13 ./run_all.sh   (pick a specific interpreter)
+set -e
+cd "$(dirname "$0")"
+PY="${PYTHON:-python3}"
+echo "== signaling unit tests =="
+"$PY" test_signaling.py
+echo
+echo "== input handler unit tests =="
+"$PY" test_input.py
+echo
+echo "== end-to-end (server + agent + viewer) =="
+"$PY" test_e2e.py
+echo
+echo "ALL GREEN"

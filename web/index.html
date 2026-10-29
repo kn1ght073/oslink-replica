@@ -1,0 +1,563 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>OSLink Replica — Web Controller</title>
+<!--
+  web/index.html — CONTROLLER side (browser), no build tools, no dependencies.
+
+  Mirrors the original app's three-plane architecture in one page:
+    * video plane  : WebRTC recv-only H.264 track (VP8 fallback), letterboxed
+    * input plane  : pointer/keyboard/wheel events normalized to [0,1] in VIDEO
+                     space, sent as JSON over an ordered RTCDataChannel
+    * control plane: WebSocket signaling (served by signaling_server.py itself)
+
+  Connect flow: join room as "viewer" -> wait for "agent" -> create offer
+  (recvonly video + datachannel) -> answer -> stream + control.
+-->
+<style>
+  :root{
+    --bg:#0b0f14; --panel:#111823; --line:#1e2a3a; --text:#d7e2ee; --dim:#7d8fa3;
+    --accent:#22d3a7; --warn:#f0b429; --err:#ef4444;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    background:var(--bg);color:var(--text);
+    font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    display:flex;flex-direction:column;overflow:hidden;
+    -webkit-user-select:none;user-select:none;
+  }
+  header{
+    display:flex;align-items:center;gap:12px;padding:8px 14px;flex:none;
+    background:var(--panel);border-bottom:1px solid var(--line);
+  }
+  .brand{font-weight:700;letter-spacing:.4px;white-space:nowrap}
+  .brand small{color:var(--dim);font-weight:400}
+  #pill{font:11px var(--mono);padding:3px 10px;border-radius:99px;border:1px solid var(--line);color:var(--dim);white-space:nowrap}
+  #pill.ok{color:var(--accent);border-color:rgba(34,211,167,.4)}
+  #pill.warn{color:var(--warn);border-color:rgba(240,180,41,.4)}
+  #pill.err{color:var(--err);border-color:rgba(239,68,68,.4)}
+  #stats{font:11px var(--mono);color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
+  button{
+    background:#182230;color:var(--text);border:1px solid var(--line);border-radius:6px;
+    padding:5px 10px;font-size:12px;cursor:pointer;white-space:nowrap;
+  }
+  button:hover{border-color:var(--accent)}
+  button.on{background:rgba(34,211,167,.15);border-color:var(--accent);color:var(--accent)}
+  main{position:relative;flex:1;background:#000;overflow:hidden;min-height:0}
+  #video{width:100%;height:100%;object-fit:contain;display:block;cursor:crosshair;touch-action:none}
+  #overlay{
+    position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+    background:rgba(5,8,12,.88);z-index:3;
+  }
+  #overlay.hidden{display:none}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px;width:min(430px,92vw)}
+  .panel h2{font-size:15px;margin-bottom:4px}
+  .panel .sub{color:var(--dim);font-size:12px;margin-bottom:6px}
+  .panel label{display:block;font-size:11px;color:var(--dim);margin:10px 0 4px;text-transform:uppercase;letter-spacing:.6px}
+  .panel input{
+    width:100%;background:#0b111a;border:1px solid var(--line);color:var(--text);
+    border-radius:6px;padding:8px 10px;font:13px var(--mono);
+  }
+  .panel .row{display:flex;gap:8px;margin-top:14px}
+  #connectBtn{flex:1;background:var(--accent);color:#04241b;border:none;font-weight:700;padding:9px}
+  #msg{margin-top:10px;color:var(--dim);font-size:12px;min-height:16px;white-space:pre-wrap}
+  footer{
+    display:flex;align-items:center;gap:6px;padding:7px 10px;flex:none;flex-wrap:wrap;
+    background:var(--panel);border-top:1px solid var(--line);
+  }
+  .kbtn{min-width:54px}
+  #txt{flex:1;min-width:140px;background:#0b111a;border:1px solid var(--line);color:var(--text);border-radius:6px;padding:6px 10px;font:13px var(--mono);
+  -webkit-user-select:text;user-select:text}
+  #evcount{font:11px var(--mono);color:var(--dim);min-width:92px;text-align:right}
+  .hint{font-size:10px;color:var(--dim);width:100%;text-align:center;margin-top:2px}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">OSLink <small>replica · web controller</small></div>
+  <div id="pill" aria-live="polite">idle</div>
+  <div id="stats" aria-live="polite">no stream</div>
+  <button id="grabBtn" title="Send your keyboard to the remote machine (toggle)">⌨ grab: off</button>
+  <button id="cmdBtn" title="Send Command (⌘) as Ctrl to the remote machine">⌘→Ctrl: off</button>
+  <button id="fsBtn" title="Fullscreen">⛶ full</button>
+</header>
+
+<main id="stage">
+  <video id="video" autoplay playsinline muted></video>
+  <div id="overlay">
+    <div class="panel">
+      <h2>Connect to an agent</h2>
+      <div class="sub">agent.py shares its screen; this page views &amp; controls it</div>
+      <label>Signaling server</label>
+      <input id="server" spellcheck="false">
+      <label>Room</label>
+      <input id="room" value="demo" spellcheck="false">
+      <label>Token</label>
+      <input id="token" value="changeme-dev-token" spellcheck="false">
+      <div class="row"><button id="connectBtn">Connect</button></div>
+      <div id="msg"></div>
+    </div>
+  </div>
+</main>
+
+<footer>
+  <button class="kbtn" data-vk="27"  title="Escape">ESC</button>
+  <button class="kbtn" data-vk="9"   title="Tab">TAB</button>
+  <button class="kbtn" data-vk="13"  title="Enter">ENTER</button>
+  <button class="kbtn" data-vk="91"  title="Windows/Super key (sticky)">WIN</button>
+  <button class="kbtn" data-vk="17"  title="Ctrl (sticky — released by the next click/key)">CTRL</button>
+  <button class="kbtn" data-vk="18"  title="Alt (sticky)">ALT</button>
+  <button id="viewBtn" title="Disable input injection (view only)">🖱 control: on</button>
+  <input id="txt" placeholder="type text → Enter sends to remote…" spellcheck="false">
+  <div id="evcount">events 0</div>
+  <div class="hint">click = left · right-click = right · drag = drag · wheel/trackpad scrolls · ⌨ grab sends your keyboard (incl. shortcuts)</div>
+</footer>
+
+<script>
+(() => {
+'use strict';
+const $ = id => document.getElementById(id);
+const video = $('video'), stage = $('stage'), overlay = $('overlay');
+const isMac = /Mac|iP|iPhone/.test(navigator.platform + ' ' + navigator.userAgent);
+
+// served by the signaling server? then it is same-origin, zero config.
+$('server').value = location.protocol.startsWith('http')
+  ? `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`
+  : 'ws://localhost:8443';
+
+// ── state ─────────────────────────────────────────────────────────────
+const S = {
+  ws: null, pc: null, dc: null,
+  agentPid: null,
+  joined: false, started: false, sessionAttempts: 0,
+  seq: 0, eventsSent: 0,
+  meta: {w: 1280, h: 720},
+  viewOnly: false, grab: false, cmdAsCtrl: isMac,
+  hoverDirty: false, hoverPt: null,
+  wheelAccY: 0, wheelAccX: 0,
+  pressedKeys: new Set(), sticky: new Set(),
+  lastAck: null,
+  statsTimer: null, flushTimer: null, retryTimer: null,
+};
+if (S.cmdAsCtrl) { $('cmdBtn').classList.add('on'); $('cmdBtn').textContent = '⌘→Ctrl: on'; }
+
+const status = (t, cls) => { const p = $('pill'); p.textContent = t; p.className = cls || ''; };
+const setMsg = t => { $('msg').textContent = t; };
+
+// ── control-plane helpers ─────────────────────────────────────────────
+function wsSend(o) { if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(o)); }
+
+function connect() {
+  teardownSession();
+  if (S.ws) { try { S.ws.onclose = null; S.ws.close(); } catch (e) { /* noop */ } }
+  status('connecting…', 'warn'); setMsg('connecting to signaling server…');
+  let ws;
+  try { ws = new WebSocket($('server').value.trim()); }
+  catch (e) { status('bad url', 'err'); setMsg('invalid server url'); return; }
+  S.ws = ws;
+  ws.onopen = () => wsSend({op: 'join', role: 'viewer',
+    room: $('room').value.trim() || 'demo', token: $('token').value});
+  ws.onmessage = ev => { try { route(JSON.parse(ev.data)); } catch (e) { /* noop */ } };
+  ws.onclose = () => {
+    S.joined = false; S.agentPid = null;
+    teardownSession();
+    status('server offline', 'err');
+    setMsg('signaling server closed — retrying in 3s…');
+    clearTimeout(S.retryTimer);
+    S.retryTimer = setTimeout(() => { if (!S.joined) connect(); }, 3000);
+  };
+}
+
+function route(m) {
+  switch (m.op) {
+    case 'welcome': {
+      S.joined = true;
+      const ag = (m.peers || []).find(p => p.role === 'agent');
+      if (ag) agentOnline(ag.pid);
+      else {
+        status('waiting for agent', 'warn');
+        setMsg(`connected to room "${m.room || 'demo'}". now start the controlled side:\n` +
+               '   python3 agent.py --server ' + $('server').value.trim() + ' --room ' + ($('room').value.trim() || 'demo'));
+      }
+      break;
+    }
+    case 'peer_joined': if (m.role === 'agent') agentOnline(m.pid); break;
+    case 'peer_left':   if (m.role === 'agent') agentOffline(); break;
+    case 'sdp':
+      if (m.sdp && m.sdp.type === 'answer' && S.pc && S.pc.signalingState === 'have-local-offer')
+        S.pc.setRemoteDescription(m.sdp).catch(err => fail('answer failed: ' + err.message));
+      break;
+    case 'ice':
+      if (S.pc && m.candidate)
+        S.pc.addIceCandidate(m.candidate).catch(() => {});
+      break;
+    case 'error':
+      setMsg('server: ' + (m.why || '?'));
+      if (/token/.test(m.why || '')) status('bad token', 'err');
+      break;
+  }
+}
+
+function agentOnline(pid) {
+  S.agentPid = pid;
+  if (!S.started) startSession();
+}
+function agentOffline() {
+  S.agentPid = null;
+  teardownSession();
+  status('agent left', 'warn');
+  setMsg('agent disconnected — waiting for it to rejoin the room…');
+}
+
+// ── session (video plane) ─────────────────────────────────────────────
+async function startSession() {
+  if (!S.agentPid || S.started) return;
+  S.started = true; S.sessionAttempts++;
+  status('negotiating…', 'warn');
+  overlay.classList.add('hidden');
+  try {
+    const pc = new RTCPeerConnection({iceServers: [{urls: 'stun:stun.l.google.com:19302'}]});
+    S.pc = pc;
+
+    // receive-only video; prefer H.264 (the original's codec), keep fallbacks
+    const tr = pc.addTransceiver('video', {direction: 'recvonly'});
+    preferH264(tr);
+
+    // the input plane: ordered, reliable datachannel (same as the app)
+    const dc = pc.createDataChannel('control', {ordered: true});
+    S.dc = dc;
+    dc.onopen = () => { status('connected', 'ok'); send({type: 'hello', seq: 0}); };
+    dc.onmessage = ev => { try { agentMsg(JSON.parse(ev.data)); } catch (e) { /* noop */ } };
+    dc.onclose = () => { if (S.pc === pc) status('input closed', 'warn'); };
+
+    pc.onicecandidate = e => {
+      if (e.candidate) wsSend({op: 'ice', to: S.agentPid, candidate: {
+        candidate: e.candidate.candidate, sdpMid: e.candidate.sdpMid,
+        sdpMLineIndex: e.candidate.sdpMLineIndex}});
+    };
+    pc.ontrack = e => {
+      if (e.track.kind === 'video') {
+        video.srcObject = e.streams[0] && e.streams[0].getVideoTracks().length
+          ? e.streams[0] : new MediaStream([e.track]);
+        video.play().catch(() => {});
+        status('streaming', 'ok');
+      }
+    };
+    pc.onconnectionstatechange = () => {
+      const st = pc.connectionState;
+      if (st === 'connected') { status('connected', 'ok'); startStats(); }
+      else if (st === 'failed' || st === 'closed' || st === 'disconnected') {
+        if (S.pc === pc) fail('peer ' + st);
+      }
+    };
+
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    wsSend({op: 'sdp', to: S.agentPid, sdp: {type: offer.type, sdp: offer.sdp}});
+  } catch (err) {
+    fail('session error: ' + ((err && err.message) || err));
+  }
+}
+
+function preferH264(tr) {
+  try {
+    const caps = RTCRtpReceiver.getCapabilities('video');
+    const h264 = caps.codecs.filter(c => /^video\/h264$/i.test(c.mimeType));
+    const rest = caps.codecs.filter(c => !/^video\/h264$/i.test(c.mimeType));
+    tr.setCodecPreferences([...h264, ...rest]);
+  } catch (e) { /* older browsers: default codec order */ }
+}
+
+function fail(why) {
+  setMsg(why);
+  teardownSession();
+  if (S.agentPid && S.sessionAttempts < 6) {
+    status('failed — retrying', 'err');
+    S.retryTimer = setTimeout(() => { if (S.agentPid && !S.started) startSession(); }, 2500);
+  } else {
+    status('gave up', 'err');
+    setMsg('too many failed sessions — check the agent, then reload the page.');
+  }
+}
+
+function teardownSession() {
+  clearTimeout(S.statsTimer); S.statsTimer = null;
+  S.started = false; S.dc = null;
+  if (S.pc) { try { S.pc.close(); } catch (e) { /* noop */ } S.pc = null; }
+  video.srcObject = null;
+  releaseAllKeys();
+  S.sticky.clear(); updateStickyBtns();
+}
+
+function agentMsg(m) {
+  if (m.type === 'screen_meta') S.meta = {w: m.w || 1280, h: m.h || 720};
+  else if (m.type === 'input_ack') S.lastAck = m;
+}
+
+// ── input plane ───────────────────────────────────────────────────────
+function send(o) {
+  if (S.dc && S.dc.readyState === 'open') {
+    S.dc.send(JSON.stringify(o));
+    if (o.seq) { S.eventsSent++; $('evcount').textContent = 'events ' + S.eventsSent; }
+  }
+}
+const nextSeq = () => ++S.seq;
+
+// letterbox math — normalize against the RENDERED VIDEO RECT, not the page
+// (the exact trick the original app uses in its TouchOverlay)
+function videoRect() {
+  const vw = video.videoWidth || S.meta.w, vh = video.videoHeight || S.meta.h;
+  const r = video.getBoundingClientRect();
+  const scale = Math.min(r.width / (vw || 1), r.height / (vh || 1)) || 1;
+  const w = vw * scale, h = vh * scale;
+  return {left: r.left + (r.width - w) / 2, top: r.top + (r.height - h) / 2, w, h};
+}
+function norm(e) {
+  const r = videoRect();
+  const nx = Math.min(1, Math.max(0, (e.clientX - r.left) / (r.w || 1)));
+  const ny = Math.min(1, Math.max(0, (e.clientY - r.top) / (r.h || 1)));
+  return {x: +nx.toFixed(5), y: +ny.toFixed(5)};
+}
+
+const BUTTONS = ['left', 'middle', 'right'];
+const btnName = b => BUTTONS[b] || 'left';
+
+// active pointer set — every event carries ALL active pointers + monotonic
+// seq, exactly like MultiTouchReq in the original protocol
+const pointers = new Map();
+function emitTouch() {
+  if (S.viewOnly) return;
+  if (pointers.size) send({type: 'touch', seq: nextSeq(), pointers: [...pointers.values()]});
+}
+
+stage.addEventListener('contextmenu', e => e.preventDefault());
+stage.addEventListener('pointerdown', e => {
+  if (!S.dc || S.dc.readyState !== 'open') return;
+  e.preventDefault();
+  try { stage.setPointerCapture(e.pointerId); } catch (err) { /* noop */ }
+  releaseSticky();  // a click releases sticky modifiers (ctrl+click etc.)
+  pointers.set(e.pointerId, {id: e.pointerId, ...norm(e), phase: 'down', button: btnName(e.button)});
+  emitTouch();
+});
+stage.addEventListener('pointermove', e => {
+  if (!S.dc || S.dc.readyState !== 'open') return;
+  if (pointers.has(e.pointerId)) {
+    pointers.set(e.pointerId, {id: e.pointerId, ...norm(e), phase: 'move', button: btnName(e.button)});
+    emitTouch();
+  } else if (e.pointerType === 'mouse') {  // hover: move remote cursor, throttled
+    S.hoverPt = norm(e); S.hoverDirty = true;
+  }
+});
+const endPtr = (e, phase) => {
+  if (!pointers.has(e.pointerId)) return;
+  pointers.set(e.pointerId, {id: e.pointerId, ...norm(e), phase, button: btnName(e.button)});
+  emitTouch();
+  pointers.delete(e.pointerId);
+};
+stage.addEventListener('pointerup', e => endPtr(e, 'up'));
+stage.addEventListener('pointercancel', e => endPtr(e, 'cancel'));
+
+// throttled hover flush (~30 Hz) — moves the remote cursor without clicking
+S.flushTimer = setInterval(() => {
+  if (S.hoverDirty && !S.viewOnly && pointers.size === 0) {
+    S.hoverDirty = false;
+    if (S.hoverPt) send({type: 'touch', seq: nextSeq(),
+      pointers: [{id: 0, ...S.hoverPt, phase: 'move', button: 'none'}]});
+  }
+}, 33);
+
+// wheel/trackpad: accumulate pixel deltas into "notches" (dy>0 = scroll down)
+stage.addEventListener('wheel', e => {
+  e.preventDefault();
+  if (S.viewOnly) return;
+  const k = e.deltaMode === 1 ? 1 / 3 : 1 / 100;
+  S.wheelAccY += e.deltaY * k;
+  S.wheelAccX += (e.deltaX || 0) * k;
+  const dy = Math.trunc(S.wheelAccY), dx = Math.trunc(S.wheelAccX);
+  if (dy || dx) {
+    S.wheelAccY -= dy; S.wheelAccX -= dx;
+    const p = norm(e);
+    send({type: 'wheel', seq: nextSeq(), x: p.x, y: p.y, dy, dx});
+  }
+}, {passive: false});
+
+// keyboard — Windows VK codes, same mapping as the original's KeyEvent
+const VK = {};
+for (let i = 0; i < 10; i++) VK['Digit' + i] = 0x30 + i;
+for (let i = 0; i < 26; i++) VK['Key' + String.fromCharCode(65 + i)] = 0x41 + i;
+for (let i = 0; i < 10; i++) VK['Numpad' + i] = 0x60 + i;
+for (let i = 1; i <= 12; i++) VK['F' + i] = 0x6F + i;
+Object.assign(VK, {
+  Enter: 0x0D, NumpadEnter: 0x0D, Escape: 0x1B, Backspace: 0x08, Tab: 0x09,
+  Space: 0x20, CapsLock: 0x14, NumLock: 0x90, ScrollLock: 0x91, Pause: 0x13,
+  PrintScreen: 0x2C, Insert: 0x2D, Delete: 0x2E, Home: 0x24, End: 0x23,
+  PageUp: 0x21, PageDown: 0x22, ArrowLeft: 0x25, ArrowUp: 0x26,
+  ArrowRight: 0x27, ArrowDown: 0x28,
+  ShiftLeft: 0x10, ShiftRight: 0x10, ControlLeft: 0x11, ControlRight: 0x11,
+  AltLeft: 0x12, AltRight: 0x12, MetaLeft: 0x5B, MetaRight: 0x5C,
+  Minus: 0xBD, Equal: 0xBB, Semicolon: 0xBA, Quote: 0xDE, Comma: 0xBC,
+  Period: 0xBE, Slash: 0xBF, Backquote: 0xC0, Backslash: 0xDC,
+  BracketLeft: 0xDB, BracketRight: 0xDD,
+  NumpadMultiply: 0x6A, NumpadAdd: 0x6B, NumpadSubtract: 0x6D,
+  NumpadDecimal: 0x6E, NumpadDivide: 0x6F, ContextMenu: 0x5D,
+});
+
+const isTyping = e => {
+  const t = ((e.target && e.target.tagName) || '').toLowerCase();
+  return t === 'input' || t === 'textarea';
+};
+
+window.addEventListener('keydown', e => {
+  if (!S.grab || isTyping(e)) return;
+  e.preventDefault();
+  if (e.repeat) return;
+  sendKey(e, true);
+});
+window.addEventListener('keyup', e => {
+  if (!S.grab || isTyping(e)) return;
+  e.preventDefault();
+  sendKey(e, false);
+});
+
+function vkFor(e) {
+  let vk = VK[e.code];
+  if (vk == null) return null;
+  if (S.cmdAsCtrl && (vk === 0x5B || vk === 0x5C)) vk = 0x11;  // ⌘ acts as Ctrl
+  return vk;
+}
+
+function sendKey(e, down) {
+  // printable unmodified characters go as TEXT (layout/IME-correct)
+  if (down && !e.ctrlKey && !e.metaKey && !e.altKey && e.key && e.key.length === 1) {
+    send({type: 'text', seq: nextSeq(), text: e.key});
+    return;
+  }
+  const vk = vkFor(e);
+  if (vk == null) return;
+  send({type: 'key', seq: nextSeq(), vk, down});
+  if (down) S.pressedKeys.add(e.code); else S.pressedKeys.delete(e.code);
+}
+
+function releaseAllKeys() {
+  for (const code of S.pressedKeys) {
+    const vk = VK[code];
+    if (vk != null) send({type: 'key', seq: nextSeq(), vk, down: false});
+  }
+  S.pressedKeys.clear();
+}
+window.addEventListener('blur', releaseAllKeys);
+window.addEventListener('compositionend', e => {
+  if (S.grab && !isTyping(e) && e.data) send({type: 'text', seq: nextSeq(), text: e.data});
+});
+
+// sticky modifier buttons (WIN/CTRL/ALT) + tap keys (ESC/TAB/ENTER)
+const STICKY_VKS = new Set([0x11, 0x12, 0x5B]);
+document.querySelectorAll('.kbtn[data-vk]').forEach(b => {
+  const vk = +b.dataset.vk;
+  b.addEventListener('click', () => {
+    if (STICKY_VKS.has(vk)) {
+      if (S.sticky.has(vk)) { send({type: 'key', seq: nextSeq(), vk, down: false}); S.sticky.delete(vk); }
+      else { send({type: 'key', seq: nextSeq(), vk, down: true}); S.sticky.add(vk); }
+    } else {
+      send({type: 'key', seq: nextSeq(), vk, down: true});
+      send({type: 'key', seq: nextSeq(), vk, down: false});
+    }
+    updateStickyBtns();
+  });
+});
+function releaseSticky() {
+  for (const vk of S.sticky) send({type: 'key', seq: nextSeq(), vk, down: false});
+  S.sticky.clear(); updateStickyBtns();
+}
+function updateStickyBtns() {
+  document.querySelectorAll('.kbtn[data-vk]').forEach(b =>
+    b.classList.toggle('on', S.sticky.has(+b.dataset.vk)));
+}
+
+// footer text box — IME-friendly typing (Enter sends, Escape blurs)
+$('txt').addEventListener('keydown', e => {
+  e.stopPropagation();
+  if (e.key === 'Enter') {
+    const v = e.target.value;
+    if (v) send({type: 'text', seq: nextSeq(), text: v});
+    e.target.value = '';
+  } else if (e.key === 'Escape') e.target.blur();
+});
+
+// header toggles
+$('grabBtn').addEventListener('click', () => {
+  S.grab = !S.grab;
+  $('grabBtn').textContent = '⌨ grab: ' + (S.grab ? 'on' : 'off');
+  $('grabBtn').classList.toggle('on', S.grab);
+  if (!S.grab) releaseAllKeys();
+});
+$('cmdBtn').addEventListener('click', () => {
+  S.cmdAsCtrl = !S.cmdAsCtrl;
+  $('cmdBtn').textContent = '⌘→Ctrl: ' + (S.cmdAsCtrl ? 'on' : 'off');
+  $('cmdBtn').classList.toggle('on', S.cmdAsCtrl);
+});
+$('viewBtn').addEventListener('click', () => {
+  S.viewOnly = !S.viewOnly;
+  $('viewBtn').textContent = '🖱 control: ' + (S.viewOnly ? 'off' : 'on');
+  $('viewBtn').classList.toggle('on', S.viewOnly);
+});
+$('fsBtn').addEventListener('click', () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else if (stage.requestFullscreen) stage.requestFullscreen();
+  else if (stage.webkitRequestFullscreen) stage.webkitRequestFullscreen();
+});
+$('connectBtn').addEventListener('click', connect);
+
+// ── stats (mirrors the original's network quality panel) ──────────────
+function startStats() {
+  if (S.statsTimer) return;
+  let lastBytes = 0, lastFrames = 0, lastT = performance.now();
+  S.statsTimer = setInterval(async () => {
+    if (!S.pc) return;
+    let bytes = 0, frames = 0, rtt = null, w = 0, h = 0, net = '';
+    try {
+      const rep = await S.pc.getStats();
+      const cands = {};
+      rep.forEach(s => {
+        if (s.type === 'local-candidate' || s.type === 'remote-candidate')
+          cands[s.id] = s.candidateType || '';
+        else if (s.type === 'inbound-rtp' && s.kind === 'video') {
+          bytes = s.bytesReceived || 0; frames = s.framesDecoded || 0;
+          w = s.frameWidth || 0; h = s.frameHeight || 0;
+        } else if (s.type === 'candidate-pair' && s.state === 'succeeded'
+                   && s.nominated != null && s.nominated) {
+          if (s.currentRoundTripTime != null) rtt = s.currentRoundTripTime * 1000;
+          const lc = cands[s.localCandidateId] || '', rc = cands[s.remoteCandidateId] || '';
+          net = (lc === 'relay' || rc === 'relay') ? 'TURN' : 'P2P';
+        }
+      });
+    } catch (e) { /* stats not available */ }
+    const now = performance.now(), dt = (now - lastT) / 1000;
+    const fps = dt > 0 ? Math.max(0, Math.round((frames - lastFrames) / dt)) : 0;
+    const kbps = dt > 0 ? Math.max(0, Math.round((bytes - lastBytes) / dt / 1024)) : 0;
+    lastBytes = bytes; lastFrames = frames; lastT = now;
+    if (frames > 0 && w) {
+      let t = `${w}×${h} · ${fps} fps · ${kbps} kB/s`;
+      if (rtt != null) t += ` · ${Math.round(rtt)} ms`;
+      if (net) t += ` · ${net}`;
+      if (S.lastAck) t += ` · ack ${S.lastAck.appliedSeq}`;
+      $('stats').textContent = t;
+    } else if (S.pc) {
+      $('stats').textContent = 'no frames yet…';
+    }
+  }, 1000);
+}
+
+// ── go ────────────────────────────────────────────────────────────────
+status('idle');
+setMsg('auto-connecting…');
+setTimeout(connect, 300);
+})();
+</script>
+</body>
+</html>

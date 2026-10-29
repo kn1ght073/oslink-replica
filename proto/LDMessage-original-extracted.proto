@@ -1,0 +1,1657 @@
+//protobuf的格式 只能为proto2 或者protp3 其他格式报错
+syntax = "proto3";
+
+//生成java类所在的包名
+package LD;
+option optimize_for = SPEED;
+option java_package = "com.ld.cloud.core";
+option java_outer_classname = "LdMessage";
+
+enum ErrorCode {
+    ERR_NoError                            = 0;
+    ERR_ParseError                         = -1000;
+    ERR_PlayerNotExist                     = -1001;
+    ERR_FileNotExist                       = -1002;
+    ERR_FileTypeError                      = -1003;
+    ERR_SetResolutionError                 = -1004;
+    ERR_SetCpuError                        = -1005;
+    ERR_SetMemoryError                     = -1006;
+    ERR_SetManufacturerError               = -1007;
+    ERR_SetModelError                      = -1008;
+    ERR_SetPNumberError                    = -1009;
+    ERR_SetIMEIError                       = -1010;
+    ERR_SetIMSIError                       = -1011;
+    ERR_SetSIMSerialError                  = -1012;
+    ERR_SetAndroidIdError                  = -1013;
+    ERR_SetAutorotateError                 = -1014;
+    ERR_SetLockWindowError                 = -1015;
+    ERR_SetMacError                        = -1016;
+    ERR_SetRootError                       = -1017;
+    ERR_FileSizeError                      = -1018;
+    ERR_PlayerInstalling                   = -1019;   //模拟器安装中，CommandRsp返回errorCode
+    ERR_PlayerNotInstall                   = -1020;   //模拟器没安装，CommandRsp返回errorCode
+    ERR_PlayerUninstalling                 = -1021;   //模拟器卸载中，CommandRsp返回errorCode
+    ERR_FrozenError                        = -1022;   //冻结
+    ERR_DeviceNotExist                     = -1023;   //设备不存在
+    ERR_DeviceOffline                      = -1024;   //设备离线,必须发送上线消息才能消除离线状态
+    ERR_PlayerDie                          = -1025;   //模拟卡死
+    ERR_WithoutAuthorView                  = -1026;   //没有拉流权限
+    ERR_PublishStreamError                 = -1027;   //发布流失败
+    ERR_LoginZEGORoomError                 = -1028;   //登录房间失败
+	ERR_PlayerIncompatible				   = -1031;	  //不兼容的模拟器版本
+    ERR_StartCaptureErrorParam             = -2000;   //参数x,y,width,height必须0~1.0之间,layoutType:1,4,9,index必须大于等于0
+    ERR_StartCaptureUnInitStream           = -2003;   //未初始化流，startCapture需要先setVideoConfig
+    ERR_OutOfMaxChannelError               = -2020;   //超出最大流限制
+    ERR_PushFileDownloadError              = -3000;
+    ERR_PushFileInstallError               = -3001;
+    ERR_GameWindowNotInForegroundError     = -4001;   //游戏窗口不是顶层窗口
+}
+
+message Msg {
+    enum Type
+    {
+        ScanCodeReq = 0;                //按键扫描码，同步控制消息通过雷电批量转发
+        ScanCodeRsp = 1;
+        RawKeyReq = 2;                  //按键原始码，同步控制消息通过雷电批量转发
+        RawKeyRsp = 3;
+        MultiTouchReq = 4;              //触摸消息，同步控制消息走临时房间
+        MultiTouchRsp = 5;
+        ImeStringReq = 6;               //输入法，同步控制消息通过雷电批量转发
+        ImeStringRsp = 7;
+        ImeActionReq = 8;               //输入动作，同步控制消息通过雷电批量转发
+        ImeActionRsp = 9;
+        ImeClipboardReq = 12;           //同步剪切板，同步控制消息通过雷电批量转发
+        ImeClipboardRsp = 13;
+        VirtualKeyEventReq = 16;        //组合按键
+        VirtualKeyEventRsp = 17;        //组合按键返回
+        VirtualKeyEventReqEx = 18;      //组合按键
+        VirtualKeyEventRspEx = 19;        //组合按键返回
+        VirtualPadKeyEventReq = 20;     //手柄按键
+        VirtualPadKeyEventRsp = 21;     //手柄按键返回
+        ImeComposingReq = 22;               //输入法提示
+        ImeComposingRsp = 23;
+        ImeFinishComposingReq = 24;
+        ImeFinishComposingRsp = 25;
+        ImeComposingRegionReq = 26;
+        ImeComposingRegionRsp = 27;
+        WinTouchEventReq = 28;          //windows平板模式触摸事件
+        WinTouchEventRsp = 29;
+        ChangeWinDisplayReq = 30;       //windows请求显示器旋转更改分辨率
+        ChangeWinDisplayRsp = 31;
+        MultiTouchSyncReq = 32;         //触摸消息，同步控制消息
+        ContentReq = 106;
+        ContentRsp = 107;
+        RebootWindowsReq = 108;         //重启windows
+        RebootWindowsRsp = 109;
+        ShutDownWindowsReq = 110;         //重启windows
+        ShutDownWindowsRsp = 111;
+        InviteIntoRoomReq = 112;        //邀请进入临时控制房间，通过雷电批量发送给需要同步控制的电脑的相应模拟器
+        InviteIntoRoomRsp = 113;
+        FilePushReq = 114;              //App将文件推送到Windows相应模拟器
+        FilePushRsp = 115;
+        FilePushNotify = 116;
+        FilePushNotifyRsp = 117;
+        LayoutTypeNotify = 118;         //通知当前分屏数
+        LayoutTypeNotifyRsp = 119;
+        SetVideoCaptureROIReq = 120;
+        SetVideoCaptureROIRsp = 121;
+        UploadLogfileReq = 122;         //文件名规则/rclog/yyyyMMdd/uid.logname
+        UploadLogfileRsp = 123;
+        OperateRecordNotify = 130;      //操作录制文件的通知
+        MemberLimitNotify = 132;        //会员限制通知发生改变
+        StreamQualityChangeNotify = 134;//流质量发生改变
+        NetworkChangeNotify = 135;      //客户端网络发生改变
+        VideoCaptureRectReq = 140;      //捕获区域请求
+        VideoCaptureRectRsp = 141;
+        CommandReq = 400;               //命令通道
+        CommandRsp = 401;
+        EmulatorStatusNotify = 402;     //模拟器状态通知，通知到所有分享通道
+        AndroidBootNotify = 500;        //android启动通知，通知到所有分享通道
+        AndroidRotateNotify = 502;      //android旋转通知，通知到所有分享通道
+        AndroidImeEnableNotify = 504;   //输入法状态通知，通知到所有分享通道
+        AndroidPackageNameNotify = 506; //android通知当前packageName
+        AndroidClipboardNotify = 508;   //android通知当前剪贴板
+        AndroidApiLevelNotify = 510;    //android api通知，通知到所有分享通道
+        ComputerImeEnableNotify = 512;  //电脑输入法状态通知
+        DeviceStatusNotify = 520;       //电脑状态通知 api通知，通知到所有分享通道
+        GameInfoReq = 600;              //本地游戏信息请求
+        GameInfoRsp = 601;
+        AddGameNotify = 602;            //PC端自添加游戏通知   废弃
+        AddGameNotifyRsp = 603;
+        DeleteGameNotify = 604;         //APP删除游戏项后发送给PC的通知
+        DeleteGameNotifyRsp = 605;
+        StartGameReq = 606;              //启动游戏请求
+        StartGameRsp = 607;
+        StopGameReq = 608;              //关闭游戏请求
+        StopGameRsp = 609;
+        GameStatusChangeNotify = 610;   //游戏状态改变通知
+        GameStatusChangeNotifyRsp = 611;
+        WindowInfoNotify = 612;         //sei游戏画面大小，窗口位置等信息通知      废弃
+        WindowInfoNotifyRsp = 613;      //废弃
+        WindowNotInForegroundNotify = 614; //端游游戏窗口不在顶层通知
+        WindowNotInForegroundNotifyRsp = 615;
+        GameKeyFailedNotify = 616;          //端游游戏按键失效通知
+        GameKeyFailedNotifyRsp = 617;
+        EmulatorOperateNotify = 618;
+        AddGameReq = 620;               //添加游戏请求
+        AddGameRsp = 621;
+        DisplayLockNotify = 622;          //锁屏通知
+        DisplayLockNotifyRsp = 623;
+        DisplayUnLockNotify = 624;          //锁屏解锁通知
+        DisplayUnLockNotifyRsp = 625;
+        UnlockComputerReq = 626;          //一键解锁请求
+        UnlockComputerRsp = 627;
+        ComputerIMEControlReq = 628;        //打开或者关闭电脑输入法
+        ComputerIMEControlRsp= 629;
+        RepairDriverReq = 630;        //请求修复驱动异常
+        RepairDriverRsp= 631;
+        QueGameWndInfoReq = 632;
+        QueGameWndInfoRsp = 633;
+        PlayerAudioNotify = 640;      //云手机音频通知
+        PlayerAudioNotifyRsp = 641;
+        VideoSpeedTestNotify = 650;      //视频测速通知
+        VideoSpeedTestReq = 651;
+        VideoSpeedTestRsp = 652;
+        OnlineNotify = 2000;            //基础协议, 上线通知附带AppVersion,任何端启动后发送的第一个信令,收到回复进行初始化，发送一次， PC发送时必须带EmulatorType
+        OnlineNotifyRsp = 2001;         //基础协议, 收到需要回复AppVersion, pc发送时必须带EmulatorType
+        UpgradeLDRemoteReq = 2002;      //基础协议, 请求windows远程更新
+        UpgradeLDRemoteRsp = 2003;      //基础协议, 确认收到windows远程更新
+        UpgradeLDRemoteStatusNotify = 2100; //通知升级状态
+        HeartBeat = 5000;               //windows端定时发送，app收到包返回HeartBeat，根据收发情况判定windows及app是否在线
+        RecycleShareNotify = 10004;     //设备被取消分享后的通知
+
+        AirControlConnectReq = 700; //反控模式，请求手机视频流操控流
+        AirControlConnectRes = 701;
+        AirControlTouchMsg = 702; //操作touch事件
+        AirControlAndroidKeyCode = 703; //操作三大金刚键
+        AirControlEditTextMsg = 704;   //向editText注入或者删除文字
+
+        AirControlVideoConfigChange = 706;      //反控模式，采集信息修改
+        AirControlAndroidPackageName = 707;    //通知PC安卓目前运行的包名更改
+        AirControlChooseModeReq = 708 ;  //列表无手机硬件串号的时候,询问手机PC端应该执行什么模式
+        AirControlChooseModeRes = 709;
+        AirControlOpenAdbRate = 710 ; //开启adb通道的进度
+        AirControlWheel = 711; //鼠标滚轮滑动
+        AirControlInputFocused = 712; //输入焦点变化通知
+        AirControlScreenState = 713; //屏幕锁屏变化
+        AirControlTextSelectionReq = 714; //请求获取输入框选中文字
+        AirControlTextSelectionRes = 715; //返回输入框选中文字
+        AirControlReject = 716;
+        AirControlRotationChanged = 718; //手机控手机,屏幕旋转
+        AirControlDisConnect = 719 ;//主控端点击了结束远程,通知被控端
+        AirControlDisConnectNotify  = 720 ;//被控端自己的悬浮图标结束远控后通知主控端
+        AirControlPowerOn = 721 ;
+        AirControlSupportPowerOn = 722;
+        AirControlConnectReqSimple = 723;
+        AirControlAudioPairState = 724;
+        OperateIPNotify = 800; // IP信息
+    }
+
+    Type type = 1;
+    string uid = 2;                                //字符必须为utf8
+    int32 uniIndexEmu = 3;                         //同步控制时设置为-1
+    ErrorCode errorCode = 4;
+    int64 lastErrorTimestamp = 5;                  //最后一次错误的时间戳,No_Error忽略
+    int64 deviceID = 6;
+
+    //注释的对象采用空对象即可
+    oneof dataBody
+    {
+        ScanCodeReq scanCodeReq = 20;
+        RawKeyReq rawKeyReq = 22;
+        MultiTouchReq multitouchReq = 24;
+        MultiTouchRsp multitouchRsp = 25;
+        ImeStringReq imeStringReq = 26;
+        ImeComposingRegionReq imeComposingRegionReq = 27;
+        ImeActionReq imeActionReq = 28;
+        ImeClipboardReq imeClipboardReq = 32;
+        VirtualKeyEventReq virtualKeyEventReq = 35;
+        VirtualKeyEventReqEx virtualKeyEventReqEx = 36;
+        VirtualPadKeyEventReq virtualPadKeyEventReq = 37;
+        WinTouchEventReq winTouchEventReq = 38;
+        ChangeWinDisplayReq changeWinDisplayReq = 39;
+        ChangeWinDisplayRsp changeWinDisplayRsp = 40;
+        ContentsReq contentsReq = 105;
+        ContentsRsp contentsRsp = 106;
+        HeartBeat heatBeat = 111;
+        InviteIntoRoomReq inviteIntoRoomReq = 112;
+        FilePushReq filePushReq = 114;
+        FilePushRsp filePushRsp = 115;
+        FilePushNotify filePushNotify = 116;
+        LayoutTypeNotify layoutTypeNotify = 118;
+        SetVideoCaptureROIReq setVideoCaptureROIReq = 120;
+        UploadLogfileReq uploadLogfileReq = 122;
+        OperateRecord operateRecord = 130;
+        MemberLimitNotify memberLimitNotify = 132;
+        StreamQualityChangeNotify streamQualityChangeNotify = 134;
+        NetworkChangeNotify networkChangeNotify = 135;
+        VideoCaptureRectReq videoCaptureRectReq = 140;
+        CommandReq commandReq = 400;
+        CommandRsp commandRsp = 401;
+        EmulatorStatusNotify emulatorStatus = 402;
+        AndroidBootNotify androidBoot = 500;
+        AndroidRotateNotify androidRotate = 502;
+        AndroidImeEnableNotify androidImeEnable = 504;
+        AndroidPackageNameNotify androidPackageName = 506;
+        AndroidApiLevel androidApiLevel = 510;
+        ComputerImeEnableNotify computerImeEnable = 512;
+        DeviceStatus deviceStatus = 520;
+        GameInfoReq gameInfoReq = 600;
+        GameInfoRsp gameInfoRsp = 601;
+        AddGameNotify addGameNotify = 602;
+        DeleteGameNotify deleteGameNotify = 604;
+        DeleteGameNotifyRsp deleteGameNotifyRsp = 605;
+        StartGameReq startGameReq = 606;
+        StartGameRsp startGameRsp = 607;
+        StopGameReq stopGameReq = 608;
+        StopGameRsp stopGameRsp = 609;
+        GameStatusChangeNotify gameStatusChangeNotify = 610;
+        WindowInfoNotify windowInfoNotify = 612;                    //废弃
+        WindowNotInForegroundNotify windowNotInForegroundNotify = 614;
+        GameKeyFailedNotify gameKeyFailedNotify = 616;
+        EmulatorOperateNotify emulatorOperateNotify = 618;
+        AddGameReq addGameReq = 620;               //添加游戏请求
+        AddGameRsp addGameRsp = 621;
+        DisplayLockNotify displayLockNotify = 622;
+        DisplayUnLockNotify displayUnLockNotify = 624;
+        UnlockComputerReq unlockComputerReq = 626;
+        UnlockComputerRsp unlockComputerRsp= 627;
+        ComputerIMEControlReq computerIMEControlReq = 628;        //打开或者关闭电脑输入法
+        RepairDriverReq repairDriverReq = 630;        //请求修复驱动异常
+        QueGameWndInfoReq queGameWndInfoReq = 632;
+        QueGameWndInfoRsp queGameWndInfoRsp = 633;
+        PlayerAudioNotify playerAudioNotify = 640;    //
+        VideoSpeedTestReq videoSpeedTestReq = 650;
+        VideoSpeedTestNotify videoSpeedTestNotify = 651;
+        AppVersion appVersion = 2000;
+        UpgradeLDRemoteStatusNotify upgradeStatusNotify = 2100;
+
+
+        AirControlConnectReq airControlConnectReq = 700;
+        AirControlConnectRes airControlConnectRes = 701;
+        AirControlTouchMsg airControlTouchMsg = 702;
+        AirControlAndroidKeyCode  airControlAndroidKeyCode = 703;
+        AirControlEditTextMsg airControlEditTextMsg = 704;
+
+        AirControlVideoConfigChange airControlVideoConfigChange = 706;
+        AirControlAndroidPackageName airControlAndroidPackageName = 707;
+        AirControlChooseModeReq airControlChooseModeReq = 708;
+        AirControlChooseModeRes airControlChooseModeRes = 709;
+        AirControlOpenAdbRate airControlOpenAdbRate = 710;
+        AirControlWheel airControlWheel = 711;
+        AirControlInputFocused airControlInputFocused = 712;
+        AirControlScreenState airControlScreenState = 713 ;
+
+        AirControlTextSelectionReq airControlTextSelectionReq = 714;
+        AirControlTextSelectionRes airControlTextSelectionRes = 715;
+        AirControlReject airControlReject = 716;
+        AirControlRotationChanged airControlRotationChanged = 717;
+        AirControlDisConnect airControlDisConnect = 719 ;
+        AirControlDisConnectNotify airControlDisConnectNotify = 720;
+        AirControlPowerOn airControlPowerOn = 721;
+        AirControlSupportPowerOn airControlSupportPowerOn = 722;
+        AirControlAudioPairState airControlAudioPairState = 724;
+        OperateIPInfo operateIPInfo = 800;
+    }
+}
+
+message AirControlAudioPairState{
+    int32 riskSate = 1;
+}
+
+message AirControlSupportPowerOn{
+  bool supportPowerOn = 1;
+}
+
+message AirControlPowerOn{
+
+}
+
+message AirControlDisConnectNotify{
+
+}
+
+
+message AirControlDisConnect{
+
+}
+
+message OperateIPInfo{
+    string opDeviceName = 1;
+    string opIp = 2;
+    string opUserName = 3;
+    int32 opClientType = 4;
+}
+
+message AirControlReject{
+    int64 deviceID = 1;
+}
+
+message AirControlScreenState{
+    bool state = 1;
+    int64 deviceID = 2;
+}
+
+message AirControlRotationChanged{
+    string rotation = 1;
+}
+
+message AirControlInputFocused{
+    int64 deviceID = 1;
+    bool inputFocused = 2;
+    int32 positionX = 3;
+    int32 positionY = 4;
+}
+
+
+message AirControlConnectReq {
+    uint32 maxSize = 1;
+    uint32 fps = 2 ;
+    uint32  bitrate = 3 ;
+    int64 deviceID = 4;
+    string deviceName = 5;
+    int32 mode = 6;
+    DevicesType devicesType = 7;
+    string ipPort = 8 ; //公网IP
+    string zegoUid = 9 ;//即构UID
+    string wjUid = 10 ;//无界的UID
+    string clientType = 11 ;//设备类型
+    string userName = 12 ;//用户名
+    int32 vipType = 13; //1是非会员 2是赠送会员 3是付费会员
+    int32 proxy = 14; //1是开了 2是没开
+    int32 noScanCodeType = 15;//1是没有扫码的链接 2是已经扫码的链接
+    int32 clientVersion =16;
+}
+
+enum DevicesType{
+    TYPE_ANDROID = 0;
+    TYPE_IOS = 1;
+    TYPE_WINDOWS = 2;
+}
+
+message AirControlWheel{
+    ControlPhoneTouchInfo controlPhoneTouchInfo = 1;
+    int32 direction = 2;
+}
+
+message AirControlConnectRes {
+    string streamId = 1;    //手机的视频流与音频流
+    string controlStreamID = 2;//操控流
+    string msgStreamId = 3 ; //通信流
+    uint64 roomId = 4;
+    uint32 phoneScreenWidth = 5;
+    uint32 phoneScreenHeight = 6;
+    uint32 orientation = 7;
+    string packageName = 8;
+    int32  sdkVersionCode = 9;
+    //bool screenOn = 10;
+    int32  isScreenOn = 11;
+    bool supportPowerOn = 12;
+
+}
+
+message AirControlVideoConfigChange {
+    uint32 maxSize = 1;
+    uint32 fps = 2 ;
+    uint32  bitrate = 3 ;
+}
+
+message AirControlTextSelectionReq{
+    int64 deviceID = 1;
+}
+
+message AirControlTextSelectionRes{
+    string text = 1;
+}
+
+message AirControlChooseModeReq{
+    int64 deviceID = 1;
+}
+
+message AirControlOpenAdbRate{
+    bool openDev = 1 ;
+    bool openUsbDebug = 2;
+    bool allowUsbDebug = 3;
+    string brand = 4;
+}
+
+message AirControlChooseModeRes{
+    string serialno = 1;
+}
+
+message AirControlAndroidPackageName{
+    string packageName = 1;
+    int64 deviceID = 2;
+}
+
+
+message AirControlTouchMsg {
+    repeated ControlPhoneTouchInfo controlPhoneTouchInfo = 1;
+}
+
+message ControlPhoneTouchInfo{
+    enum TouchState
+    {
+        Touch_Released = 0;
+        Touch_Pressing = 1;
+    }
+    bool windowIsPortrait = 1;
+    double dX = 2; //范围如0.1表示10分之一屏幕
+    double dY = 3; //范围如0.1表示10分之一屏幕
+    TouchState state = 4;
+    uint32 id = 5;
+}
+
+
+enum ControlEdTextType{
+    TYPE_INJECT_ADD_TEXT = 0;
+    TYPE_INJECT_DELETE_TEXT = 1;
+    TYPE_INJECT_CURSOR_PREVIOUS = 2;//光标往前移动
+    TYPE_INJECT_CURSOR_NEXT = 3;//光标往后移动
+}
+
+enum AndroidKeyCode{
+    ACTION_BACK = 0;
+    ACTION_MENU = 1;
+    ACTION_HOME = 2;
+    ACTION_SCREENSHOT = 3;
+}
+
+message AirControlAndroidKeyCode{
+    AndroidKeyCode androidKeyCode = 1;
+}
+
+message AirControlEditTextMsg{
+    ControlEdTextType controlEdTextType = 1;
+    string inputText = 2;
+}
+
+message OperateRecord {
+		string content = 1;    //内容,字符必须为utf8，JSON字符串
+}
+
+message ScanCodeReq {
+    int32 code = 1;
+    bool down = 2;
+}
+
+message RawKeyReq {
+    int32 code = 1;
+}
+
+message ImeStringReq {
+    string text = 1;                              //字符必须为utf8
+}
+message ImeComposingRegionReq {
+	int32 start = 1;
+	int32 end = 2;
+}
+
+enum ImeAction {
+    ACTION_KEY_UNKNOWN              = 0;
+    ACTION_KEY_AppSwitch            = 120;        //安卓系统键值切换任务
+    ACTION_KEY_HOME                 = 126;        //安卓系统键值Home
+    ACTION_KEY_MENU                 = 127;        //安卓系统键值Menu
+    ACTION_KEY_BACK                 = 158;        //安卓系统键值Back
+    ACTION_KEY_DELETE               = 14;         //安卓系统键值删除
+    ACTION_KEY_SEND                 = 28;         //安卓系统键值回车
+    ACTION_WIN_BACK_DESKTOP         = 902000;     //电脑_回到桌面
+    ACTION_WIN_SHOWN_MENU_WND       = 902001;     //电脑_显示窗口列表
+    ACTION_WIN_APP_SHOW_KEYBOARD    = 902002;     //通知电脑app主动显示键盘
+    ACTION_WIN_APP_HIDE_KEYBOARD    = 902003;     //通知电脑app主动隐藏键盘
+    ACTION_WIN_KEY_ZOOM_IN          = 903002;     //电脑_放大桌面,CTRL+滚轮向上滚动
+    ACTION_WIN_KEY_ZOOM_OUT         = 903003;     //电脑_缩小桌面,CTRL+滚轮向下滚动
+}
+
+message ImeActionReq {
+    ImeAction action = 1;
+    int32 extraInfo = 2;   //缩放或者滑动的距离
+    float posX = 3;        //坐标x [0, 1.0]
+    float posY = 4;        //坐标y [0, 1.0]
+}
+
+// windows虚拟码 https://docs.microsoft.com/en-us/windows/win32/inputdev/virtual-key-codes
+// [key0-key7]对应[0-255]位,每一个位分别表示一个按键的状态,1:按下,0:松开,必须发送大写字母的虚拟机码
+// example: control + alt + A  ctr:VK_CONTROL(17)  alt:VK_MENU(18)  A:65
+// 按下ctrl + alt + A
+// key1~key8分别初始化为0
+// int ctrl = 17-1; ctrl / 32 = 0; ctrl % 32 = 16; --> key1[0~31] 16位
+// int alt = 18-1;  alt / 32 = 0;  alt % 32 = 17;   --> key1[0~31] 17位
+// key1 |= (1 << 16);   //按下ctrl
+// key1 |= (1 << 17);   //按下alt
+// int a = 65 -1;  a / 32 = 2; a % 32 = 0;  key3[64~95] 0位
+// key3 |= 1 << 0
+// 最终值为0x00030000, 0, 1, 0, 0, 0, 0, 0
+// 松开ctrl + alt + A
+// 全为0
+enum KeyEvent {
+    LD_UNKNOWN             = 0;  //不能使用改值
+    LD_LBUTTON             = 1;  //鼠标左键
+    LD_RBUTTON             = 2;  //鼠标右键
+    LD_CANCEL              = 3;  //Cancel
+    LD_MBUTTON             = 4;  //鼠标中键
+    LD_XBUTTON1            = 5;  //鼠标后退键
+    LD_XBUTTON2            = 6;  //鼠标前进键
+    LD_CURSORMOVE          = 7;  //鼠标光标移动
+    LD_BACK                = 8;  //Backspace
+    LD_TAB                 = 9;  //Tab
+    LD_SCROLL_UP           = 10; //向上滚动
+    LD_SCROLL_DOWN         = 11; //向下滚动
+    LD_CLEAR               = 12; //Clear
+    LD_ENTER               = 13; //VK_RETURN
+    LD_SCROLL_HORIZONTAL   = 14; //微软Undefined，水平滚动 向左: posX < 0 ，向右: posX > 0
+    LD_SCROLL_VERTICAL     = 15; //微软Undefined，垂直滚动 向上: posY < 0 ，向下: posY > 0
+    LD_SHIFT               = 16; //Shift
+    LD_CTRL                = 17; //CONTROL
+    LD_ALT                 = 18; //VK_MENU
+    LD_PAUSE               = 19; //Pause
+    LD_CAPITAL             = 20; //Caps Lock
+    LD_KANA                = 21; //VK_HANGUL = 21
+    LD_JUNJA               = 23;
+    LD_FINAL               = 24;
+    LD_HANJA               = 25; //VK_KANJI = 25*
+    LD_ESC                 = 27; //ESCAPE
+    LD_CONVERT             = 28;
+    LD_NONCONVERT          = 29;
+    LD_ACCEPT              = 30;
+    LD_MODECHANGE          = 31;
+    LD_SPACE               = 32; //Space
+    LD_PRIOR               = 33; //Page Up
+    LD_NEXT                = 34; //Page Down
+    LD_END                 = 35; //End
+    LD_HOME                = 36; //Home
+    LD_LEFT                = 37; //Left Arrow
+    LD_UP                  = 38; //Up Arrow
+    LD_RIGHT               = 39; //Right Arrow
+    LD_DOWN                = 40; //Down Arrow
+    LD_SELECT              = 41;
+    LD_PRINT               = 42;
+    LD_EXECUTE             = 43;
+    LD_SNAPSHOT            = 44; //PRINT SCREEN key
+    LD_INSERT              = 45;
+    LD_DELETE              = 46;
+    LD_HELP                = 47;
+    LD_0                   = 48;
+    LD_1                   = 49;
+    LD_2                   = 50;
+    LD_3                   = 51;
+    LD_4                   = 52;
+    LD_5                   = 53;
+    LD_6                   = 54;
+    LD_7                   = 55;
+    LD_8                   = 56;
+    LD_9                   = 57;
+    LD_WSAD_WHEEL          = 58;    //WSAD行走轮盘
+    LD_DIRECT_WHEEL        = 59;    //鼠标方向键
+    LD_MOBA_MOVE_WHEEL     = 60;    //MOBA移动人物
+    LD_MOBA_VIEW_WHEEL     = 61;    //MOBA移动视野
+    LD_MOBA_SKILL_Q        = 62;    //MOBA技能Q
+    LD_MOBA_SKILL_W        = 63;    //MOBA技能W
+    LD_MOBA_SKILL_E        = 64;    //MOBA技能E
+    LD_A                   = 65;
+    LD_B                   = 66;
+    LD_C                   = 67;
+    LD_D                   = 68;
+    LD_E                   = 69;
+    LD_F                   = 70;
+    LD_G                   = 71;
+    LD_H                   = 72;
+    LD_I                   = 73;
+    LD_J                   = 74;
+    LD_K                   = 75;
+    LD_L                   = 76;
+    LD_M                   = 77;
+    LD_N                   = 78;
+    LD_O                   = 79;
+    LD_P                   = 80;
+    LD_Q                   = 81;
+    LD_R                   = 82;
+    LD_S                   = 83;
+    LD_T                   = 84;
+    LD_U                   = 85;
+    LD_V                   = 86;
+    LD_W                   = 87;
+    LD_X                   = 88;
+    LD_Y                   = 89;
+    LD_Z                   = 90;
+    LD_LWIN                = 91;  //左WIN键
+    LD_RWIN                = 92;  //右WIN键
+    LD_APPS                = 93;  //应用程序键
+    LD_SLEEP               = 95;  //睡眠键
+    LD_NUMPAD0             = 96;  //小键盘 0
+    LD_NUMPAD1             = 97;  //小键盘 1
+    LD_NUMPAD2             = 98;  //小键盘 2
+    LD_NUMPAD3             = 99;  //小键盘 3
+    LD_NUMPAD4             = 100; //小键盘 4
+    LD_NUMPAD5             = 101; //小键盘 5
+    LD_NUMPAD6             = 102; //小键盘 6
+    LD_NUMPAD7             = 103; //小键盘 7
+    LD_NUMPAD8             = 104; //小键盘 8
+    LD_NUMPAD9             = 105; //小键盘 9
+    LD_MULTIPLY            = 106; //小键盘 *
+    LD_ADD                 = 107; //小键盘 +
+    LD_SEPARATOR           = 108; //小键盘 Enter
+    LD_SUBTRACT            = 109; //小键盘 -
+    LD_DECIMAL             = 110; //小键盘 .
+    LD_DIVIDE              = 111; //小键盘 /
+    LD_F1                  = 112;
+    LD_F2                  = 113;
+    LD_F3                  = 114;
+    LD_F4                  = 115;
+    LD_F5                  = 116;
+    LD_F6                  = 117;
+    LD_F7                  = 118;
+    LD_F8                  = 119;
+    LD_F9                  = 120;
+    LD_F10                 = 121;
+    LD_F11                 = 122; //F11
+    LD_F12                 = 123; //F12
+    LD_F13                 = 124;
+    LD_F14                 = 125;
+    LD_F15                 = 126;
+    LD_F16                 = 127;
+    LD_F17                 = 128;
+    LD_F18                 = 129;
+    LD_F19                 = 130;
+    LD_F20                 = 131;
+    LD_F21                 = 132;
+    LD_F22                 = 133;
+    LD_F23                 = 134;
+    LD_F24                 = 135;
+    LD_MOBA_SKILL_R        = 136; //MOBA技能R
+    LD_DIRECT_ARROW        = 137; //箭头上下左右方向键
+    LD_SWITCH_MOUSE        = 138; //切换鼠标键：点击屏幕是鼠标左键还是右键   （通用功能键）
+    LD_SHOW_INPUT_KEYBOARD = 139; //调出APP输入法虚拟按键
+    LD_TURN_VIEW           = 140; //视野控制按键，适用于绝地求人物直走时，看周围地图等场景
+    LD_CALL_MOUSE          = 141; //呼出鼠标键
+    LD_MOUSE_WHERE         = 142; //鼠标移动行走键
+    LD_ATTRIBUTE_KEY       = 143; //查看属性键
+    LD_NUMLOCK             = 144; //Num Lock
+    LD_SCROLL              = 145; //SCROLL LOCK key
+    LD_HIDE_KEY            = 151; //隐藏按键
+    LD_LSHIFT              = 160; //左shift
+    LD_RSHIFT              = 161; //右shift
+    LD_LCONTROL            = 162;
+    LD_RCONTROL            = 163;
+    LD_LMENU               = 164;
+    LD_RMENU               = 165;
+    LD_BROWSER_BACK        = 166;
+    LD_BROWSER_FORWARD     = 167;
+    LD_BROWSER_REFRESH     = 168;
+    LD_BROWSER_STOP        = 169;
+    LD_BROWSER_SEARCH      = 170;
+    LD_BROWSER_FAVORITES   = 171;
+    LD_BROWSER_HOME        = 172;
+    LD_VOLUME_MUTE         = 173; //VolumeMute
+    LD_VOLUME_DOWN         = 174; //VolumeDown
+    LD_VOLUME_UP           = 175; //VolumeUp
+    LD_MEDIA_NEXT_TRACK    = 176;
+    LD_MEDIA_PREV_TRACK    = 177;
+    LD_MEDIA_STOP          = 178;
+    LD_MEDIA_PLAY_PAUSE    = 179;
+    LD_LAUNCH_MAIL         = 180;
+    LD_LAUNCH_MEDIA_SELECT = 181;
+    LD_LAUNCH_APP1         = 182;
+    LD_LAUNCH_APP2         = 183;
+    LD_OEM_1               = 186; //;:
+    LD_OEM_PLUS            = 187; //+
+    LD_OEM_COMMA           = 188; //,
+    LD_OEM_MINUS           = 189; //-
+    LD_OEM_PERIOD          = 190; //.
+    LD_OEM_2               = 191; ///?
+    LD_OEM_3               = 192; //`~
+    LD_OEM_4               = 219; //[{
+    LD_OEM_5               = 220; //\|
+    LD_OEM_6               = 221; //]}
+    LD_OEM_7               = 222; //'"
+    LD_OEM_8               = 223;
+    LD_OEM_102             = 226;
+    LD_PACKET              = 231;
+    LD_PROCESSKEY          = 229;
+    LD_ATTN                = 246;
+    LD_CRSEL               = 247;
+    LD_EXSEL               = 248;
+    LD_EREOF               = 249;
+    LD_PLAY                = 250;
+    LD_ZOOM                = 251;
+    LD_NONAME              = 252;
+    LD_PA1                 = 253;
+    LD_OEM_CLEAR           = 254;
+}
+
+message VirtualKeyEventReq {
+    repeated int32 keyEvents = 1;  //必须8个int32
+    int32 extraInfo = 2;
+    float posX = 3;        //坐标x [0, 1.0]
+    float posY = 4;        //坐标y [0, 1.0]
+    int64 deviceID = 5;
+}
+
+message VirtualKeyEventReqEx {
+    repeated int32 keyEvents = 1;  //必须8个int32
+    int32 extraInfo = 2;
+    float posX = 3;        //坐标x [0, 1.0]
+    float posY = 4;        //坐标y [0, 1.0]
+    int64 deviceID = 5;
+    repeated int32 conbinKeyItems = 6;      //组合键中的单个按键， conbinKeyItem&0xff是按键值  （conbinKeyItem>>8)&0xff是按鍵状态 (conbinKeyItem>>16)&0xffff是间隔时间
+    int64 hWnd = 7;        //游戏的窗口句柄
+    int32 version = 8;
+    KeyExtraInfo keyInfo = 9;
+}
+
+message KeyExtraInfo {
+    bool isGameKey = 1;                 //标识游戏过去的按键消息，这时候根据这个字段去关闭输入法
+    MouseWheelInfo mouseWheelInfo = 2;
+    bool isVirtualKeyEvent = 3;        //是否虚拟按键消息， false就是从连接的外设过来的按键
+    //bool checkLefDownCursorHide = 4;    //检测按下鼠标左键时鼠标是否隐藏了，如果隐藏了，弹起左键，按下右键（天涯明月刀左键拖拽视角）
+    bool isCloseMouseAcceleration = 5;      //是否关闭鼠标加速
+}
+
+message MouseWheelInfo {
+    bool isWindowCenter = 1;        //true：人物中心点以窗口为中心   false:人物中心点以屏幕为中心
+    float offsetX = 2;              //相对中心点的x轴偏移占整个窗口（屏幕）的比例 (-0.5 - 0.5);
+    float offsetY = 3;              //相对中心点的y轴偏移占整个窗口（屏幕）的比例 (-0.5 - 0.5);
+    float radius = 4;               //鼠标移动的半径占整个窗口（屏幕）的比例（取长和宽中比较大的值 * 这个比例）
+    float extraInfo = 5;
+    int32 extraInfo2 = 6;
+    bool extraInfo3 = 7;
+}
+
+//手柄按键码
+enum PadButtonsValue {
+    PLACE_HOLDER_UNDEFINED        = 0;  //不能使用改值
+    XINPUT_GAMEPAD_DPAD_UP        = 0x0001;
+    XINPUT_GAMEPAD_DPAD_DOWN        = 0x0002;
+    XINPUT_GAMEPAD_DPAD_LEFT        = 0x0004;
+    XINPUT_GAMEPAD_DPAD_RIGHT       = 0x0008;
+    XINPUT_GAMEPAD_START            = 0x0010;
+    XINPUT_GAMEPAD_BACK	            = 0x0020;
+    XINPUT_GAMEPAD_LEFT_THUMB       = 0x0040;       //左摇杆键按下
+    XINPUT_GAMEPAD_RIGHT_THUMB      = 0x0080;       //右摇杆键按下
+    XINPUT_GAMEPAD_LEFT_SHOULDER    = 0x0100;       //LB
+    XINPUT_GAMEPAD_RIGHT_SHOULDER   = 0x0200;       //RB
+    XINPUT_GAMEPAD_A                = 0x1000;
+    XINPUT_GAMEPAD_B                = 0x2000;
+    XINPUT_GAMEPAD_X                = 0x4000;
+    XINPUT_GAMEPAD_Y                = 0x8000;
+}
+
+//https://docs.microsoft.com/en-us/windows/win32/api/xinput/ns-xinput-xinput_gamepad
+//手柄按键请求
+message VirtualPadKeyEventReq {
+    int32 wButtons = 1;             //WORD类型，是PadButtonsValue的位图
+    int32 bLeftTrigger = 2;         //BYTE类型，左trigger值0~255.
+    int32 bRightTrigger = 3;        //BYTE类型，右trigger值0~255.
+    sint32 sThumbLX = 4;            //SHORT类型，左摇杆 x 轴值-32768~32767。
+    sint32 sThumbLY = 5;            //SHORT类型，左摇杆 y 轴值。
+    sint32 sThumbRX = 6;            //SHORT类型，右摇杆 x 轴值。
+    sint32 sThumbRY = 7;            //SHORT类型，右摇杆 y 轴值。
+    int64 deviceID = 10;
+}
+
+
+message TOUCH_POINT {
+    float x = 1;
+    float y = 2;
+}
+
+message POINTER_INFO{
+    POINTER_INPUT_TYPE pointerType = 1;
+    int32 pointerId = 2;
+    int32 frameId = 3;
+    int32 pointerFlags = 4;
+    int64 sourceDevice = 5;
+    int64 hwndTarget = 6;
+    TOUCH_POINT ptPixelLocation = 7;
+    TOUCH_POINT ptHimetricLocation = 8;
+    TOUCH_POINT ptPixelLocationRaw = 9;
+    TOUCH_POINT ptHimetricLocationRaw = 10;
+    int32 dwTime = 11;
+    int32 historyCount = 12;
+    int32 InputData = 13;
+    int32 dwKeyStates = 14;
+    int64 PerformanceCount = 15;
+    tagPOINTER_BUTTON_CHANGE_TYPE ButtonChangeType = 16;
+
+    enum POINTER_INPUT_TYPE {
+        PT_UNKNOW = 0;      //无效，不能使用
+        PT_POINTER = 1;
+        PT_TOUCH = 2;
+        PT_PEN = 3;
+        PT_MOUSE = 4;
+        //#if(WINVER >= 0x0603)
+        PT_TOUCHPAD = 5;
+        //#endif /* WINVER >= 0x0603 */
+    }
+    enum tagPOINTER_BUTTON_CHANGE_TYPE {
+        POINTER_CHANGE_NONE = 0;
+        POINTER_CHANGE_FIRSTBUTTON_DOWN = 2;
+        POINTER_CHANGE_FIRSTBUTTON_UP = 3;
+        POINTER_CHANGE_SECONDBUTTON_DOWN = 4;
+        POINTER_CHANGE_SECONDBUTTON_UP = 5;
+        POINTER_CHANGE_THIRDBUTTON_DOWN = 6;
+        POINTER_CHANGE_THIRDBUTTON_UP = 7;
+        POINTER_CHANGE_FOURTHBUTTON_DOWN = 8;
+        POINTER_CHANGE_FOURTHBUTTON_UP = 9;
+        POINTER_CHANGE_FIFTHBUTTON_DOWN = 10;
+        POINTER_CHANGE_FIFTHBUTTON_UP = 11;
+    }
+}
+
+
+message POINTER_TOUCH_INFO {
+    POINTER_INFO pointerInfo = 1;
+    int32 touchFlags = 2;
+    int32 touchMask = 3;
+    RectInfo rcContact = 4;
+    RectInfo rcContactRaw = 5;
+    int32 orientation = 6;
+    int32 pressure = 7;
+}
+
+message WinTouchEventReq {
+    int64 deviceID = 1;
+    int32 uniIndexEmu = 2;             //monitor_id
+    repeated POINTER_TOUCH_INFO pointerTouchInfos = 3;
+    int64 hwd = 4;      //操作端游的窗口句柄
+}
+
+message ChangeWinDisplayReq {
+    string deviceID = 1;
+    int32 uniIndexEmu = 2;              //monitor_id
+    int32 dmPelsWidth = 3;              //分辨率宽度
+    int32 dmPelsHeight = 4;             //分辨率高度
+    WJRotation rotation = 5;            //旋转角度WJ_ORIENTATION  DMDO_DEFAULT
+}
+
+message ChangeWinDisplayRsp {
+    string deviceID = 1;
+    int32 uniIndexEmu = 2;              //monitor_id
+    int32 retCode = 3;                  // 0代表成功, 非0失败：https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changedisplaysettingsw
+}
+
+message ImeClipboardReq {
+    string text = 1;      //字符必须为utf8
+}
+
+message EmulatorStatusNotify {
+    enum Status {
+        eMsgPlayerRun = 0;              //启动中
+        eMsgPlayerExit = 1;             //退出
+        eMsgPlayerAndroid = 2;          //运行中
+        eMsgPlayerAdd = 3;              //添加设备
+        eMsgPlayerRemove = 4;           //删除设备
+        eMsgPlayerInstalling = 5;       //安装中
+        eMsgPlayerInstalled = 6;        //安装完成，不会通知到
+        eMsgPlayerCreateProgress = 7;   //新建进度
+        eMsgPlayerCopyProgress = 8;     //复制进度
+        eMsgPlayerUninstalling = 9;     //正在卸载模拟器，不能操作
+        eMsgPlayerUninstalled = 10;     //模拟器卸载完成，需要重新执行list3
+        eMsgPlayerStatusChange = 11;    //模拟器信息改变(app需要重新list3)
+        eMsgPlayerDie = 12;             //模拟器执行命令超过2s，认为模拟器卡死
+    }
+    Status status = 1;
+    float extraInfo = 2;  //eMsgPlayer[Create, Copy]Progress: [0, 1]
+    //eMsgPlayerInstalling,eMsgPlayerInstalled,eMsgPlayerUninstalling，eMsgPlayerUninstalled
+    AppVersion.EmulatorType emulatorType = 3;
+}
+
+//电脑的状态
+message DeviceStatus{
+    repeated int32 keyEvents = 1;  //键盘值，必须8个int32
+}
+
+//应答触摸事件，每100响应一次
+message MultiTouchRsp {
+    int32 lastNumber = 1;
+    repeated int32 lossNumbers = 2;   //每收到100个请求，统计丢包序号，返回app
+}
+
+//发送触摸事件
+message MultiTouchReq {
+    int32 number = 1;
+    repeated TouchPointFloat touchPoint = 2;
+    int64 deviceID = 3;
+}
+
+//touch事件状态
+message TouchPointFloat //用于同步器不同进程间传递坐标（与分辨率无关）
+{
+    enum TouchState
+    {
+        Touch_Released = 0;
+        Touch_Pressing = 1;
+    }
+
+    int32 id = 1;
+    double dX = 2; //范围如0.1表示10分之一屏幕
+    double dY = 3; //范围如0.1表示10分之一屏幕
+    TouchState state = 4;
+};
+
+message InviteIntoRoomReq {
+    uint64 roomID = 1;
+    string streamID = 2;
+    repeated int32 uniIndexEmu = 3;
+}
+
+enum ContentType{
+    ContentType_Video_Common = 0;
+    ContentType_Video_Composite = 1;
+    ContentType_Video_Game = 2;
+    ContentType_Video_UnKnown = -1;
+}
+
+enum StreamConfig {
+    Stream_416_30 = 0;      //416 * 234  30FPS
+    Stream_480P_30 = 1;     //640 * 480  30FPS
+    Stream_720P_30 = 2;     //1280 * 720 30FPS
+    Stream_720P_60 = 3;     //1280 * 720 60FPS
+    Stream_1080P_30 = 4;    //1920 * 1080 30FPS
+    Stream_1080P_60 = 5;    //1920 * 1080 60FPS
+}
+
+enum Action {
+    Action_Get = 0;
+    Action_Delete = 1;
+    //Action_Modify = 2;
+    Action_Exit = 3;
+}
+
+message VideoCommon
+{
+    enum Type {
+        Share = 0;   //id = channelID
+        Room = 1;    //id = roomID
+    }
+    int32 uniIndexEmu = 1;
+    int64 id = 2;    //type: Share时为分享id， type:Room, 房间id
+    Type type = 3;
+}
+
+message VideoComposite
+{
+    bool exclusive = 1;          //请求设备独占
+    LayoutType layoutType = 2;   //分屏数
+    repeated int32 uniIndexEmuList = 3;
+}
+
+message VideoGame
+{
+    enum Type {
+        Share = 0;   //id = channelID
+        Room = 1;    //id = roomID
+    }
+    int32 uniIndexEmu = 1;
+    int64 channelID = 2;    //游戏模式目前不需要使用该字段
+    int32 captureMode = 3;  //捕获模式
+    //标识鼠标位置，用来在captureMode为4的时候指定鼠标的位置
+    double cursorX = 4; //范围如0.1表示10分之一屏幕
+    double cursorY = 5; //范围如0.1表示10分之一屏幕
+    bool hideSystemCursor = 6; //是否隐藏系统鼠标
+    int64 id = 7;
+    Type type = 8;
+}
+
+message MemberInfo {
+    int32 viptype = 1;// viptype=-1(不在在会员记录) vipType:0(临时体验会员)也不是会员, 1是会员
+    int32 astrict = 2;// 1是过期会员 0未过期
+    int64 cutofftime = 3;// 会员截止时间 时间戳(秒)
+    int64 residuetime = 4;// 会员剩余的时间 秒
+    int64 regtime = 5; // 注册时间戳 秒
+    bool isLimit = 6;
+}
+
+message MemberLimitNotify
+{
+    MemberInfo  memberInfo = 1;
+}
+
+enum NetworkType {
+    NETWORK_ETHERNET = 0;
+    NETWORK_WIFI = 1;
+    NETWORK_5G = 2;
+    NETWORK_4G = 3;
+    NETWORK_3G = 4;
+    NETWORK_2G = 5;
+    NETWORK_UNKNOWN = 6;
+    NETWORK_NO = 7;
+}
+
+message NetworkChangeNotify
+{
+    NetworkType networkType = 1;
+}
+
+message StreamQualityChangeNotify
+{
+    enum Reason{
+        UnKnown = 0;
+        NO_VIP_WIFI_Reduces_Quality = 1;
+        High_CPU_Reduces_Quality = 2;
+    }
+    Reason reason = 1;
+    uint64 contentID = 2;
+    int32 width = 3;
+    int32 height = 4;
+    int32 fps = 5;
+    int32 bitrate = 6;
+}
+
+message CaptureGameReq
+{
+    int32 gameID = 1;
+    int32 captureMode = 2;  //捕获模式
+    //标识鼠标位置，用来在captureMode为4的时候指定鼠标的位置
+    double cursorX = 3; //范围如0.1表示10分之一屏幕
+    double cursorY = 4; //范围如0.1表示10分之一屏幕
+    bool hideSystemCursor = 5; //是否隐藏系统鼠标
+}
+
+message RectInfo {
+    float left = 1;
+    float top = 2;
+    float right = 3;
+    float bottom = 4;
+}
+
+message ContentReq
+{
+    ContentType type = 1;
+    Action action = 2;
+    StreamConfig streamConfig = 3;
+    string controlStreamID = 4;
+    int32 version = 5;
+    oneof dataBody{
+        VideoCommon videoCommon = 20;
+        VideoComposite videoComposite = 21;
+        VideoGame videoGame = 22;
+    }
+    CaptureGameReq gameInfo = 30;
+    RectInfo rectReq = 31;
+    string audioStreamID = 32;
+    bool isSupportH265 = 33;        //是否支持H265
+    string videoStreamId = 34;      //在退出大画面时通知远端
+}
+
+message ContentsReq
+{
+    uint64 timeStamp = 1;    //请求时间戳
+    repeated ContentReq contents = 2;
+    MemberInfo memberInfo = 4;
+}
+
+message Layout {
+    int32 uniIndexEmu = 1;
+    float x = 2;
+    float y = 3;
+    float width = 4;
+    float height = 5;
+}
+
+message ContentRsp
+{
+    ContentType type = 1;
+    uint64 contentID = 2;
+    ErrorCode errorCode = 3;
+    uint64 roomID = 4;
+    string streamID = 5;
+    string broadcastStreamID = 6;
+    StreamConfig streamConfig = 7;
+    LayoutType layoutType = 8;   //分屏数
+    repeated Layout layoutList = 9;
+};
+
+//内容匹配字段1, 4, 5, 6
+message LayoutTypeNotify{
+    LayoutType type = 1;
+    repeated Layout layout = 2;
+    uint64 contentID = 3;          //保留兼容
+    uint64 deviceID = 4;
+    ContentType contentType = 5;
+    repeated int32 uniIndexEmu = 6;
+    WindowInfoNotify windInfoNotify = 7;        //sei同步端游的游戏窗口句柄等信息
+}
+
+message ContentsRsp
+{
+    uint64 timeStamp = 1;    //请求时间戳
+    repeated  ContentRsp contents = 2;
+}
+
+message VideoCaptureRectReq {
+    string streamID = 1;
+    RectInfo rectReq = 2;
+}
+
+
+//正对屏幕方向,roi坐标位置左上(0.0)-->右下(1,1)，所设置区域画面清晰, 没设置区域画面模糊，strength建议3
+//0,0------1,0
+//|          |
+//|          |
+//0,1------1,1
+message RoiRect {
+    float x = 1;        //The horizontal offset from the top-left corner, range is [0.0, 1.0]
+    float y = 2;        //The vertical offset from the top-left corner, range is [0.0, 1.0]
+    float width = 3;    //The width of the rectangle, range is [0.0, 1.0]
+    float height = 4;   //The height of the rectangle, range is [0.0, 1.0]
+    int32 strength = 5; //ROI strength, range is [0, 4], 0 is no effect, 4 is the strongest. */
+}
+
+message SetVideoCaptureROIReq {
+    string streamID = 1;
+    repeated RoiRect roiRect = 2;
+}
+
+message UploadLogfileReq {
+    enum Type {
+        auto = 0;
+        manual = 1;
+    }
+    Type type = 1;
+}
+
+//启动状态通知，step值为1,2,3，3为启动成功，中间进度为虚拟进度
+message AndroidBootNotify{
+    int32 step = 1;
+}
+
+//旋转状态通知
+message AndroidRotateNotify{
+    int32 rotation = 1;
+    int32 width = 2;
+    int32 height = 3;
+}
+
+//输入法状态通知
+message AndroidImeEnableNotify{
+    bool enable = 1;
+    uint32 inputType = 2;
+    uint32 imeOptions = 3;
+}
+
+//输入法状态通知
+message ComputerImeEnableNotify{
+    bool enable = 1;
+    uint32 inputType = 2;
+    uint32 imeOptions = 3;
+    float posX = 4;        //坐标x [0, 1.0]
+    float posY = 5;        //坐标y [0, 1.0]
+}
+
+//当前packageName通知
+message AndroidPackageNameNotify{
+    string packageName = 1;    //字符必须为utf8
+}
+
+message AndroidApiLevel{
+    int32 level = 1;
+}
+
+//OnlineNotify, UpgradeLDRemoteRsp, UpgradeLDRemoteRsp需携带版本信息
+//基础协议，改动慎重
+message AppVersion {
+    enum Type
+    {
+        Windows = 0;
+        Android = 1;
+        IOS = 2;
+    }
+
+    // 统一索引，低3字节同uniIndexEmu，高字节为UI进程版本标识
+    enum EmulatorType {
+        Android7_32 = 0; //5.0 32位：0
+        Android7_64 = 1; //5.0 64位：1
+        Android9_64 = 5; //android 9
+		Android14_64 = 10; //android 14
+        OfficialGameID = 100;   //官方生成的游戏ID
+        SteamGameID = 101;      // steam游戏ID
+        ManualGameID = 102;     //用户手动打开的头
+        UserAddedGameID = 103;  //用户手动打开的头
+        Monitor = 128;          //显示器
+        Android_unknown = -1;   //忽略该值
+    }
+
+    Type type = 1;
+    int32 version = 2;             //客户端的version
+    int32 minVersion = 3;          //当前最低允许的版本
+    repeated EmulatorType emulatorType = 4;
+    int32 osVersion = 5;
+}
+
+//文件推送请求
+message FilePushReq {
+    int32 id = 1;                  //文件id
+    repeated int32 uniIndexEmu = 2;   //模拟器id列表
+    string name = 3;               //文件名称, 字符必须为utf8
+    string url = 4;                //文件url, 字符必须为utf8
+}
+
+//回复文件推送请求
+message FilePushRsp {
+    int32 id = 1;
+    repeated int32 uniIndexEmu = 2;   //模拟器id列表
+}
+
+//文件下载安装成功通知
+message FilePushNotify{
+    int32 id = 1;
+}
+
+//音频通知
+message PlayerAudioNotify{
+    bool isOpen = 1;
+}
+
+enum LayoutType{
+    LayoutType_unknown = 0;
+    LayoutType_1 = 1;
+    LayoutType_4= 4;
+    LayoutType_9 = 9;
+    LayoutType_16 = 16;
+}
+
+message Stream {
+    int64 channelID = 1;
+    string streamID = 2;
+}
+
+message HeartBeat {
+    repeated Stream stream = 1;
+    bool response = 2;
+}
+
+//命令需要串行发送
+//参数用法参考https://www.ldmnq.com/forum/30.html
+//启动模拟器0：launch --index 0
+message CommandReq {
+    string parameter = 1; //字符必须为utf8
+}
+
+//命令执行返回结果
+message CommandRsp {
+    enum Type
+    {
+        ld_autorun = 0;
+        ld_launch = 1;
+        ld_quit = 2;
+        ld_reboot = 4;
+        ld_add = 5;                  //add [0,2] 参数为EmulatorType枚举值, 模拟器端命令扩展参数逻辑设计不好，待优化
+        ld_copy = 6;
+        ld_remove = 7;
+        ld_rename = 8;
+        ld_modify = 13;
+        ld_backup = 25;
+        ld_restore = 26;
+        ld_setting = 42;
+        ld_copy_time = 43;            //copytime --index 0
+        ld_list3 = 44;                //list3 --index [0,1,2]
+        ld_rock = 45;
+        ld_op_list = 46;
+        ld_op_info = 47;
+        ld_op_record = 48;
+        ld_unknown = -1;
+    }
+
+    Type type = 1;
+    string output = 2;               //字符必须为utf8
+    oneof dataBody
+    {
+        CmdList3 cmdList3 = 5;
+        CmdCopyTime cmdCopyTime = 6;
+        OperateRecord operateRecord = 7;
+    }
+}
+
+//模拟器状态
+message Emulator {
+    enum Status {
+        androidClosed = 0;    //模拟器关闭
+        androidRunning = 1;   //正在运行
+        androidBooting = 2;   //正在启动
+        androidCopying = 3;   //正在复制
+        androidCreating = 4;  //正在创建
+        androidDied = 5;      //模拟器卡死
+    }
+    int32 uniIndexEmu = 1;
+    string name = 2;    //字符必须为utf8
+    Status status = 3;
+    int32 rotation = 5; //0 横屏, 270 竖屏
+    int32 width = 6;    //模拟器设置宽
+    int32 height = 7;   //模拟器设置高
+    int32 dpi = 8;
+    string packageName = 9; //status为androidRunning时为当前app packageName, 字符必须为utf8
+    int32 monitors = 10;    //PC的显示器数量
+    int32 apilevel = 11;  //模拟器的api版本号
+    int32 monitorDisplayIndex = 12; //PC的显示器显示序号（设置中标识的序号）
+    int32 position = 13;  //模拟器序号
+}
+
+message CmdList3 {
+    repeated Emulator emulator = 1;
+}
+
+message CmdCopyTime {
+    int32 totalTime = 1;      //copy模拟器预估时间,单位秒
+}
+
+message SubGameItem{
+    int32   priority = 1;
+    int32   captureMode = 2;
+    string  processName = 3;    //字符必须为utf8;
+    string  windowName = 4;    //字符必须为utf8;
+}
+
+message GameCommonInfo {
+    int32 gameId = 1;
+    int32 priority = 2;
+    int32 captureMode = 3;
+    string name = 4;
+    string icon = 7;
+    string cmd = 8;
+    string windowName = 9;
+    bool isKnow = 10;       //是否是白名单游戏
+    bool runAsAdmin = 11;
+    int32 gameKeySupportMode = 12;      //按键支持模式：1键鼠 2手柄 3两种都支持（默认）
+    repeated SubGameItem vecItem = 13;
+}
+
+message GameConfigItem{
+    GameCommonInfo info = 1;
+    string regKeyNameMathValue = 2;
+    string regValue = 3;
+}
+
+//APP请求PC游戏信息
+message GameInfoReq {
+    string deviceId = 1;
+}
+
+//本地游戏信息项
+message GameLocalItem{
+    GameCommonInfo info = 1;
+    string path = 2;
+    string Version = 3;
+    int32 status = 4;
+}
+
+//APP请求PC游戏信息的应答
+message GameInfoRsp{
+    string deviceId = 1;
+    repeated GameLocalItem gameLocalItem = 2;
+}
+
+//手动添加本地游戏后的通知
+message AddGameNotify{
+    string deviceId = 1;
+    repeated GameLocalItem gameLocalItem = 2;
+}
+
+//添加游戏请求
+message AddGameReq{
+    string deviceId = 1;
+    string gameName = 2;
+}
+
+message AddGameRsp{
+    string deviceID = 1;
+    bool success = 2;
+}
+
+//APP 删除一项
+message DeleteGameNotify{
+    string deviceId = 1;
+    int32 gameId = 2;
+}
+
+//APP 删除一项结果
+message DeleteGameNotifyRsp{
+    string deviceId = 1;
+    int32 gameId = 2;
+    bool success = 3;
+}
+
+//启动游戏请求
+message StartGameReq{
+    string deviceId = 1;
+    int32 gameId = 2;
+}
+
+message StartGameRsp{
+    string deviceId = 1;
+    int32 gameId = 2;
+    bool success = 3;
+}
+
+//启动游戏请求
+message StopGameReq{
+    string deviceId = 1;
+    int32 gameId = 2;
+}
+
+message StopGameRsp{
+    string deviceId = 1;
+    int32 gameId = 2;
+    bool success = 3;
+}
+
+//游戏窗口位置信息请求
+message QueGameWndInfoReq{
+    string deviceId = 1;
+    int32 gameId = 2;
+    int64 hwnd = 3;
+}
+
+message QueGameWndInfoRsp{
+    string deviceId = 1;
+    bool success = 2;
+    RectInfo ClientInfo = 3;        //窗口各个顶点在屏幕的占比
+    RectInfo ClientOnWindow = 4;    //客户端区域在窗口中的占比
+}
+
+//游戏状态改变通知
+message GameStatusChangeNotify{
+    enum Status {
+        game_not_running = 0;       //游戏未启动
+        game_is_running = 1;        //已经启动
+        game_window_appear = 2;     //游戏窗口出现（提示切换模式）
+    }
+    string deviceId = 1;
+    int32 gameId = 2;
+    Status status = 3;
+    int32 captureMode = 4;
+}
+
+//锁屏通知
+message DisplayLockNotify{
+    string deviceId = 1;
+    bool support = 2;       //是否支持一键解锁
+}
+
+//锁屏解锁通知
+message DisplayUnLockNotify{
+    string deviceId = 1;
+}
+
+//请求一键解锁
+message UnlockComputerReq{
+    string deviceId = 1;
+    bool usePwd = 2;
+    string pwd = 3;
+    bool retry = 4;
+    string uid = 5;
+}
+
+//请求一键解锁返回消息
+message UnlockComputerRsp{
+    string deviceId = 1;
+    bool success = 2;
+    int32 code = 3;         // 10001:密码文件不存在  10002：请求密钥失败  10003：密码文件解密失败   10004：鼠标点击事件发送失败   10005：用户权限不足   10006:解锁计算机超时  10007:计算机未锁定
+}
+
+//控制电脑输入法打开或者关闭
+message ComputerIMEControlReq{
+    string deviceId = 1;
+    bool isOpen = 2;
+}
+
+//请求修复驱动异常
+message RepairDriverReq {
+    string deviceId = 1;
+}
+
+//端游游戏按键失效通知
+message GameKeyFailedNotify{
+    enum Type {
+        Mouse = 0;       //鼠标
+        KeyBoard = 1;    //键盘
+        Xbox = 2;        //手柄
+    }
+    string deviceId = 1;
+    int32 gameId = 2;
+    Type type = 3;
+    bool isOpenError = 4;
+    int32 errorCode = 5;
+}
+
+message Position{
+    float x = 1;        //屏幕X轴坐标占屏幕宽度比例
+    float y = 2;        //屏幕Y轴坐标占屏幕高度比例
+}
+
+message GameInfo
+{
+    RectInfo rect = 1;                   //hwnd区域画面基于显示器全屏区域[0,1]
+    int32 gameId = 2;
+    int64 hwnd = 3;
+    uint64 deviceID = 4;
+}
+
+message Monitor
+{
+    int32 uniIndexEmu = 1;             //monitor_id
+    int32 width = 2;                   //屏幕分辨率
+    int32 height = 3;                  //屏幕分辨率
+    int32 out_width = 4;               //编码分辨率
+    int32 out_height = 5;              //编码分辨率
+    int32 fps = 6;
+    RectInfo rectInMonitor = 7;        //画面基于显示器区域[0,1]
+    RectInfo rectInTexture = 8;        //画面基于当前纹理的区域[0,1]，可能存在填充黑边
+    repeated GameInfo gameInfo = 9;
+    WJRotation rotation = 10;
+}
+
+//屏幕方向
+enum WJRotation {
+    WJDO_DEFAULT = 0;     //0, 该显示方向是显示设备的初始方向；应将其用作默认方向。
+    WJDO_90      = 90;    //1, 该显示方向自 DMDO_DEFAULT 旋转了 90 度（顺时针测量）。
+    WJDO_180     = 180;   //2, 显示方向旋转 180 度 (从DMDO_DEFAULT顺时针) 测量。
+    WJDO_270     = 270;   //3, 显示方向旋转 270 度， (从DMDO_DEFAULT顺时针) 测量。
+}
+
+//捕捉画面请求描述信息
+message WindowInfoNotify{
+    enum CaptureMode {
+        game_capture = 0;
+        window_capture = 1;
+        monitor_capture = 2;
+    }
+
+    enum CursorType {
+        LD_ARROW = 0;          //标准的箭头, 32512
+        LD_IBEAM = 1;          //工字光标
+        LD_WAIT = 2;           //沙漏
+        LD_CROSS = 3;          //十字光标
+        LD_UPARROW = 4;        //垂直箭头
+        LD_SIZENWSE = 130;     //双箭头指向西北和东南
+        LD_SIZENESW = 131;     //双箭头指向东北和西南
+        LD_SIZEWE = 132;       //双箭头指向东西
+        LD_SIZENS = 133;       //双箭头指向南北
+        LD_SIZEALL = 134;      //四向箭头指向东、西、南、北
+        LD_NO = 136;           //禁止圈
+        LD_HAND = 137;
+        LD_APPSTARTING = 138;  //标准的箭头和小沙漏
+        LD_HELP = 139;         //标准的箭头和问号
+    }
+    enum CursorShown {
+        UNKNOWN = 0;
+        SHOW = 1;
+        HIDE = 2;
+    }
+    enum CursorDraw {
+        UnDrawCursor = 0;
+        DrawCursor = 1;
+    }
+    CaptureMode captureMode = 1;
+    int32 gameId = 2;
+    int64 hwnd = 3;
+    Position gameWinSize = 4;
+    Position gameWindPos = 5;
+    Position cursorPos = 6;
+    CursorType cursorType = 7;
+    bool isTopWindowFull = 8;
+    bool isKnownGame = 9;
+    CursorShown cursorShown = 10;     //0:未知   1:显示   2：不显示
+    int32 currentGameID = 11;         //如果是白名单游戏，那么标识当前顶层窗口游戏的gameID
+
+//    Position cursorPos = 1;
+//    CursorType cursorType = 2;
+//    CursorShown cursorShown = 3;//0:未知   1:显示   2：不显示
+//    int32 currentGameID = 5;    //如果是白名单游戏，那么标识当前顶层窗口游戏的gameID
+//    bool isTopWindowFull = 6;
+//    bool isKnownGame = 7;
+    CursorDraw cursorDraw = 12;
+    int32 cursorMonitorIndex = 13;    //当前鼠标在哪个显示器上  todo:in32浪费需要优化
+    repeated Monitor monitor = 30;
+}
+
+//模拟器操作状态
+message EmulatorOperate{
+    int32 uniIndexEmu = 1;
+    int32 operateCode = 2;   //暂时不区分，只有触摸
+    string uid = 3;          //uid 27个数字，64位无法存储，例如"100012019040920110004203787"
+    string userName = 4;
+}
+
+//模拟器操作状态通知
+message EmulatorOperateNotify{
+    uint64 deviceID = 1;
+    repeated EmulatorOperate emulatorOperate = 2;
+}
+
+//游戏窗口非顶层通知
+message WindowNotInForegroundNotify{
+    bool exit = 1;
+}
+
+//无界PC升级进度通知
+message UpgradeLDRemoteStatusNotify{
+    enum UpgradeStatus {
+        eStatusUnknown               = 0;
+        eStatusQueryURL              = 1; //查询新版本下载地址
+        eStatusDownload              = 2; //开始下载
+        eStatusInstall               = 3; //开始安装
+        eStatusFailedQuery           = -5001; //无界PC端升级错误码-获取新版本地址失败
+        eStatusFailedDownload        = -5002; //无界PC端升级错误码-下载失败
+        eStatusFailedInstallerStart  = -5003; //无界PC端升级错误码-无法启动安装包
+        eStatusFailedResource        = -5004; //无界PC端升级错误码-加载资源失败
+        eStatusFailedBadZip          = -5005; //无界PC端升级错误码-安装包损坏
+        eStatusFailedUnzip           = -5006; //无界PC端升级错误码-安装包解压失败
+    }
+    UpgradeStatus status = 1;
+}
+
+
+message VideoSpeedTestReq {
+    string streamID = 1;
+    bool isOpen = 2;
+}
+
+message VideoSpeedTestNotify {
+    string streamID = 1;
+    int32 result = 2;
+    int32 trafficBitrate = 3;
+    float videoKBPS = 4;
+    float lostRate = 5;
+    int32 rtt = 6;
+}

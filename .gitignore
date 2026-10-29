@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# web / node (if you add tooling later)
+node_modules/
+
+# Android
+controller/.gradle/
+controller/build/
+controller/app/build/
+controller/local.properties
+controller/.idea/
+*.apk
+*.aab
+
+# macOS
+.DS_Store
+
+# IDEs
+.idea/
+.vscode/
+*.swp

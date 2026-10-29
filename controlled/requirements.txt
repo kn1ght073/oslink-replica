@@ -1,0 +1,6 @@
+aiortc>=1.9
+mss>=9
+numpy
+av>=11
+websockets>=12
+pyautogui; sys_platform == "darwin"

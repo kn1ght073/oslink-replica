@@ -1,0 +1,149 @@
+// remotecontrol.proto — clean open replica of the OSLink/LD remote-control protocol
+// Modeled on the reverse-engineered LDMessage.proto (io.oslink.link v1.3.16.21),
+// simplified to the essential 3-plane core: session, video metadata, and input.
+//
+// Design rules inherited from the original (worth keeping):
+//   1. All touch coordinates are NORMALIZED doubles in [0.0, 1.0] — resolution-
+//      independent, survives encoder/resolution changes and rotation.
+//   2. Every input message carries a monotonic sequence number so the
+//      controlled side can detect loss and the controller can re-sync.
+//   3. One envelope message, oneof body — a single wire type for everything.
+//   4. Video metadata (size/fps) is announced, not assumed.
+
+syntax = "proto3";
+package rc;
+option optimize_for = SPEED;
+option java_package = "com.replica.remotecontrol.proto";
+option java_outer_classname = "Rc";
+
+// ───────────────────────── envelope ─────────────────────────
+
+message Msg {
+  enum Type {
+    // session plane (signaling is out-of-band; these ride the input channel)
+    HELLO          = 0;   // first message both ways after datachannel opens
+    HELLO_ACK      = 1;
+    HEARTBEAT      = 2;   // keepalive, expect echo
+    HEARTBEAT_ACK  = 3;
+    BYE            = 4;   // graceful disconnect
+
+    // video plane metadata (frames themselves ride the WebRTC video track)
+    SCREEN_META    = 10;  // controlled -> controller: size, fps, dpi
+    CURSOR         = 11;  // controlled -> controller: cursor pos/type (optional)
+
+    // input plane: controller -> controlled
+    TOUCH          = 20;  // touch/pen/mouse contact stream
+    WHEEL          = 21;  // scroll / horizontal scroll
+    KEY            = 22;  // key down/up by virtual key code
+    TEXT           = 23;  // IME: commit a string (unicode)
+    CLIPBOARD_SET  = 24;  // push clipboard to controlled side
+    CLIPBOARD_REQ  = 25;  // pull clipboard from controlled side
+    CLIPBOARD      = 26;  // controlled -> controller clipboard content
+
+    // input-plane feedback: controlled -> controller
+    INPUT_ACK      = 30;  // acks up to seq, reports gaps (like MultiTouchRsp)
+  }
+
+  Type    type     = 1;  // discriminates the oneof below
+  uint32  seq      = 2;  // per-sender monotonic, used for loss detection
+  int64   timeUs   = 3;  // sender timestamp (microseconds)
+
+  oneof body {
+    Hello      hello      = 10;
+    ScreenMeta screenMeta = 11;
+    Cursor     cursor     = 12;
+    Touch      touch      = 20;
+    Wheel      wheel      = 21;
+    Key        key        = 22;
+    Text       text       = 23;
+    Clipboard  clipboard  = 24;
+    InputAck   inputAck   = 30;
+  }
+}
+
+// ───────────────────────── session ─────────────────────────
+
+message Hello {
+  string deviceId   = 1;  // stable per-install id
+  string deviceName = 2;  // human readable
+  uint32 protocol   = 3;  // bump on breaking changes (this file = 1)
+  // controlled side fills these:
+  uint32 screenW    = 4;  // pixels (also sent in ScreenMeta after change)
+  uint32 screenH    = 5;
+}
+
+// ───────────────────────── video plane ─────────────────────────
+
+message ScreenMeta {
+  uint32 widthPx    = 1;
+  uint32 heightPx   = 2;
+  uint32 fps        = 3;  // nominal capture rate
+  uint32 dpi        = 4;
+  string rotation   = 5;  // "0" | "90" | "180" | "270"
+}
+
+message Cursor {
+  double x     = 1;       // normalized [0,1]
+  double y     = 2;
+  bool   visible = 3;
+}
+
+// ───────────────────────── input plane ─────────────────────────
+
+// One message per MotionEvent, exactly like the original's MultiTouchReq:
+// the active pointer set is re-sent in full on every event, plus a monotonic
+// number. The controlled side ACKs every 100 events with the highest seq it
+// applied and the list of missing ones (loss re-sync).
+message Touch {
+  enum Phase {
+    DOWN    = 0;
+    MOVE    = 1;
+    UP      = 2;
+    CANCEL  = 3;
+  }
+  message Pointer {
+    uint32 id     = 1;    // pointer id, stable for the gesture
+    double x      = 2;    // normalized [0,1] in CAPTURE space (before rotation)
+    double y      = 3;
+    Phase  phase  = 4;    // this pointer's change
+    float  pressure = 5;  // 0..1 (optional)
+  }
+  repeated Pointer pointers = 1;  // ALL active pointers each event
+}
+
+message Wheel {
+  double x       = 1;      // anchor [0,1]
+  double y       = 2;
+  double dy      = 3;      // positive = scroll down (units: "clicks")
+  double dx      = 4;      // positive = scroll right
+  bool   inverted = 5;     // touchpad "natural scrolling" flag
+}
+
+message Key {
+  uint32 vk      = 1;      // virtual key code: Windows VK_* (see mapping notes)
+  bool   down    = 2;      // false = release
+  // If true, `vk` is a Unicode codepoint to deliver through the IME path
+  // (KEYEVENTF_UNICODE on Windows) instead of a scancode.
+  bool   unicode = 3;
+}
+
+message Text {
+  string text = 1;          // commit whole string via IME path
+}
+
+message Clipboard {
+  string text = 1;
+}
+
+message InputAck {
+  uint32          appliedSeq = 1;  // highest seq applied
+  repeated uint32 missing    = 2;  // gaps detected since last ack
+  double          inputLagMs  = 3;  // optional telemetry
+}
+
+// ───────────────────────── notes ─────────────────────────
+// Virtual key mapping (subset used by the original LDMessage.KeyEvent enum):
+//   8=BACK  9=TAB  13=ENTER  16..18=SHIFT/CTRL/ALT  27=ESC  32=SPACE
+//   33..40=PGUP..DOWN  46=DEL  48..57='0'..'9'  65..90='A'..'Z'
+//   91/92=LWIN/RWIN  96..105=numpad  112..123=F1..F12  160..165=R-variants
+// These match Windows VK_* exactly — one reason the original chose them.
