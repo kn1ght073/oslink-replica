@@ -49,6 +49,7 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import ssl
 import sys
 import threading
@@ -69,6 +70,18 @@ except ImportError as e:
     sys.exit(f"missing dependency: {e}\n  pip install aiortc numpy av websockets")
 
 import websockets
+
+# Binary (protobuf) framing of the control datachannel — task #14. Pure
+# Python, no deps; lives next to this file. If it cannot be imported the
+# agent silently stays on the JSON protocol (full backward compatibility).
+try:
+    import rcpb
+except ImportError:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    try:
+        import rcpb
+    except ImportError:
+        rcpb = None
 
 # ───────────────────────── input injection ─────────────────────────────
 # Windows VK codes match the LDMessage.KeyEvent mapping (they ARE Windows
@@ -683,6 +696,10 @@ class InputHandler:
             m = json.loads(raw)
         except json.JSONDecodeError:
             return []
+        return self.handle_dict(m)
+
+    def handle_dict(self, m: dict):
+        """Dict entry point (JSON and protobuf frames normalize to this)."""
         t = m.get("type")
         seq = m.get("seq", 0)
 
@@ -794,6 +811,7 @@ class AgentSession:
         self.injector = None
         self.control = None
         self.input_handler = None
+        self.pb = False   # protobuf framing negotiated (JSON until proven)
 
     def make_pc(self) -> RTCPeerConnection:
         from aiortc import RTCConfiguration
@@ -833,18 +851,35 @@ class AgentSession:
 
             @channel.on("message")
             def on_message(raw):
-                data = raw if isinstance(raw, str) else raw.decode()
-                try:
-                    msg = json.loads(data)
-                except json.JSONDecodeError:
-                    msg = None
-                if isinstance(msg, dict) and msg.get("type") == "hello":
-                    self._apply_hello(msg)
-                for reply in self.input_handler.handle(data):
+                # Binary = one rc.Msg protobuf frame; string = JSON (v1).
+                # Both are accepted on every message, so the switch-over
+                # (and a peer that never negotiated) cannot lose input.
+                if isinstance(raw, (bytes, bytearray, memoryview)):
+                    if rcpb is None:
+                        return
+                    msg = rcpb.decode_msg(bytes(raw))
+                    if msg is None:
+                        log.debug("bad protobuf frame dropped")
+                        return
+                    if not self.pb:
+                        self.pb = True
+                        log.info("control channel: protobuf framing on")
+                else:
                     try:
-                        channel.send(json.dumps(reply))
-                    except Exception:  # noqa: BLE001
-                        pass
+                        msg = json.loads(raw)
+                    except json.JSONDecodeError:
+                        msg = None
+                if isinstance(msg, dict):
+                    if msg.get("type") == "hello":
+                        self._apply_hello(msg)
+                    for reply in self.input_handler.handle_dict(msg):
+                        try:
+                            if self.pb and rcpb is not None:
+                                channel.send(rcpb.encode_msg(reply))
+                            else:
+                                channel.send(json.dumps(reply))
+                        except Exception:  # noqa: BLE001
+                            pass
 
             # aiortc sets readyState="open" BEFORE emitting "datachannel",
             # so the "open" event may already have fired — announce now if so.
@@ -866,6 +901,12 @@ class AgentSession:
         only lower them, like the original where the phone picks the stream
         quality within the profile the host negotiated."""
         a = self.args
+        if m.get("pb") and rcpb is not None and not self.pb:
+            # controller speaks protobuf (remotecontrol.proto framing) —
+            # everything we send from now on is binary rc.Msg frames; the
+            # controller confirms by seeing its first binary frame from us
+            self.pb = True
+            log.info("control channel: controller offered protobuf — using it")
         try:
             if m.get("mw"):
                 self.track.set_max_width(min(int(m["mw"]), a.max_width))
@@ -906,6 +947,7 @@ class AgentSession:
                 pass
         self.pc, self.track, self.control = None, None, None
         self.input_handler = None
+        self.pb = False
 
     async def handle_offer(self, msg):
         if self.pc is not None:

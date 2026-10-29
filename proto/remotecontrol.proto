@@ -9,6 +9,11 @@
 //      controlled side can detect loss and the controller can re-sync.
 //   3. One envelope message, oneof body — a single wire type for everything.
 //   4. Video metadata (size/fps) is announced, not assumed.
+//
+// Wire deployment (protocol v2): each datachannel message is one serialized
+// `rc.Msg`. Detection is by transport type — JSON text frames = v1,
+// binary frames = v2 (this schema). The first frame (controller `hello`)
+// locks the session's mode; see controlled/rcproto.py + web/index.html.
 
 syntax = "proto3";
 package rc;
@@ -66,10 +71,14 @@ message Msg {
 message Hello {
   string deviceId   = 1;  // stable per-install id
   string deviceName = 2;  // human readable
-  uint32 protocol   = 3;  // bump on breaking changes (this file = 1)
+  uint32 protocol   = 3;  // 1 = JSON v1, 2 = this binary schema
   // controlled side fills these:
   uint32 screenW    = 4;  // pixels (also sent in ScreenMeta after change)
   uint32 screenH    = 5;
+  // controller-side quality hints (URL params ?w=&fps=&bw=; agent clamps):
+  uint32 maxW       = 6;  // requested width cap
+  uint32 fpsHint    = 7;  // requested capture fps
+  uint32 bwBps      = 8;  // requested bitrate, bits per second
 }
 
 // ───────────────────────── video plane ─────────────────────────
@@ -107,7 +116,11 @@ message Touch {
     double y      = 3;
     Phase  phase  = 4;    // this pointer's change
     float  pressure = 5;  // 0..1 (optional)
+    // mouse button for desktop controllers (Android omits it -> LEFT, same
+    // default rule as the JSON v1 plane); NONE = hover/position-only
+    Button button = 6;
   }
+  enum Button { LEFT = 0; MIDDLE = 1; RIGHT = 2; NONE = 3; }
   repeated Pointer pointers = 1;  // ALL active pointers each event
 }
 

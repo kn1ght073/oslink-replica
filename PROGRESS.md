@@ -73,9 +73,15 @@ input over an ordered datachannel. Full architecture:
 
 | # | Task | Where | Status |
 |---|------|-------|--------|
-| 14 | **Binary control channel** — implement `proto/remotecontrol.proto` (protobuf framing on the datachannel, keep JSON as v1 fallback) | `controlled/agent.py`, `web/index.html` | schema exists |
+| 14 | **Binary control channel** — implement `proto/remotecontrol.proto` (protobuf framing on the datachannel, keep JSON as v1 fallback) | `controlled/agent.py`, `web/index.html` | **in progress** |
 | 15 | **H.265 option** — `--codec h265` where aiortc/av support it (bandwidth on constrained links) | `agent.py` | not started |
 | 16 | Nice-to-haves from the audit: ROI quality regions, gamepad mapping, multi-view rooms | — | backlog |
+
+### ⏸ Paused — waiting on user
+
+| # | Task | Status |
+|---|------|--------|
+| S1 | **Real coturn/mini-turn soak test on the user's own Windows machine** (no VPS needed — user runs it locally/LAN and shares results; checklist in `docs/SETUP_TURN.md` §7) | user-side testing; results pending |
 
 ### ⏸ Deliberately out of scope
 
@@ -95,9 +101,10 @@ input over an ordered datachannel. Full architecture:
   `test_turn.py` verifies coturn REST credentials + the client merge rules;
   `test_mini_turn.py` runs the **real relay data plane** (RFC 5766
   allocate/refresh/permission/channel-bind + bidirectional relayed data)
-  against `tools/mini_turn.py` — no coturn and no root needed. A full
-  real-coturn soak test on a public VPS remains user-side (§7 of the TURN
-  guide covers it).
+  against `tools/mini_turn.py` — no coturn and no root needed. The real
+  coturn/relay soak test will be run by the user **locally on their own
+  Windows machine** (no VPS needed; §7 of the TURN guide covers the
+  steps) — paused until the user shares the results.
 - **Sandbox limits:** no GUI, no real screen to capture — `--test-pattern`
   and unit tests cover everything headless. Real-machine validation
   (macOS/Windows) is on the user's side; guides in `docs/`.
