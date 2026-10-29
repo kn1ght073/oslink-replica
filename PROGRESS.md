@@ -1,0 +1,131 @@
+# PROGRESS — task tracker & session-resume manual
+
+> **Purpose of this file.** The development assistant's sandbox/memory can be
+> reset at any time. This file is the single source of truth for *what is
+> done, what is next, and how to resume*. It is committed together with every
+> meaningful change, so the state survives resets.
+
+**Last updated:** 2026-10-29 09:20 UTC · HEAD at update: `81f5bf7`
+
+---
+
+## 0. Resume procedure (read this first after a reset)
+
+1. **Re-clone the repo** (token comes from the user; never commit it):
+
+   ```bash
+   cd /home/z/my-project
+   rm -rf oslink-repo
+   git clone https://<TOKEN>@github.com/kn1ght073/oslink-replica.git oslink-repo
+   ```
+
+2. **Read, in this order:**
+   - `git log --oneline -20` — what landed recently
+   - `PROGRESS.md` (this file) — task status
+   - `README.md` — what the project *is*
+   - `docs/CONNECTION_FLOW.md` — architecture, original vs replica
+
+3. **Reinstall the environment** (see §4 below).
+
+4. **Re-arm the 5-minute auto-commit cron** (see §5 below) — sandbox resets
+   also wipe scheduled jobs.
+
+5. **Continue** with the first unchecked item in §2.
+
+**Golden rule:** commit + push every ~5 minutes of work (small, themed
+commits are fine). Uncommitted work is lost work.
+
+---
+
+## 1. What this project is
+
+An open-source WebRTC replica of OSLink (LDPlayer WuJie, v1.3.16.21) —
+remote screen share + remote control — reverse-engineered from the Android
+APK and the Windows installer. Controlled agent (Python) streams
+H.264 video to a browser/Android controller and injects mouse/keyboard
+input over an ordered datachannel. Full architecture:
+`docs/CONNECTION_FLOW.md`.
+
+---
+
+## 2. Task status
+
+### ✅ Done (committed)
+
+| # | Task | Commit | Notes |
+|---|------|--------|-------|
+| 1 | Android APK reverse-engineering audit (14-page PDF) | `4ab0902` | `docs/OSLink_RE_Audit_and_Replication_Blueprint.pdf` — protocol, crypto, ZEGO plane |
+| 2 | Clean-room replica: signaling server + web controller + agent | `4ab0902` | WebRTC video, ordered-DC input plane, normalized coords, seq/ack loss detection |
+| 3 | Android Studio controller project (Kotlin + google-webrtc) | `4ab0902` | `controller/` |
+| 4 | Test suite (87 checks incl. real-WebRTC e2e) | `4ab0902` | `tests/run_all.sh` |
+| 5 | Windows exe deep-dive: installer anatomy, Google/LDPlayer account pairing (`hwpcLogin`), libuv relay, ZEGO session, virtual-HID, scrcpy-fork path | `e15bb93` | `docs/OSLINK_WINDOWS_ANALYSIS.md` |
+| 6 | RE tooling: LimeWire E2E link downloader, ZEGO avlog XOR decoder, PE/7z/fingerprint extraction | `e15bb93` | `tools/limewire-dl`, `tools/zego-log-decode`, `tools/oslink-bin` |
+| 7 | 30 fps video pipeline (dedicated capture thread, latest-slot, encoder tuning → was ~10 fps) | `689bfe0` | `agent.py`: `--fps 60`, `--bitrate 4000`, quality-hint URLs |
+| 8 | LDPlayer mode: ADB evdev multi-touch injection inside guest + window-cropped capture | `689bfe0` | `controlled/ldplayer.py`, `--ldplayer` |
+| 9 | Docs: end-to-end connection-flow deep-dive (original ↔ replica table) | `81f5bf7` | `docs/CONNECTION_FLOW.md` |
+| 10 | Docs: LDPlayer quickstart + macOS/Windows guide refresh | `81f5bf7` | `docs/SETUP_LDPLAYER.md` etc. |
+| 11 | Persistent task tracker (this file) + auto-commit cron procedure | this commit | `PROGRESS.md` |
+
+### 🔲 Next up (in priority order)
+
+| # | Task | Where | Status |
+|---|------|-------|--------|
+| 12 | **wss/TLS + real auth for signaling** — `--tls cert.pem key.pem`, token compare in constant time, optional Basic auth for the web page | `server/signaling_server.py` | not started |
+| 13 | **TURN deployment guide** — coturn config for NAT traversal, `turn:` credential plumbing in agent + web + Android | new `docs/SETUP_TURN.md` + `--ice-servers` flags | not started |
+| 14 | **Binary control channel** — implement `proto/remotecontrol.proto` (protobuf framing on the datachannel, keep JSON as v1 fallback) | `controlled/agent.py`, `web/index.html` | schema exists |
+| 15 | **H.265 option** — `--codec h265` where aiortc/av support it (bandwidth on constrained links) | `agent.py` | not started |
+| 16 | Nice-to-haves from the audit: ROI quality regions, gamepad mapping, multi-view rooms | — | backlog |
+
+### ⏸ Deliberately out of scope
+
+- Reimplementing ZEGO's proprietary SDK / relay crypto — the replica uses
+  standards (WebRTC/STUN/TURN) instead; original's envelope format is
+  *documented* in `docs/` but not reimplemented.
+- Distributing vendor binaries — only analysis + tooling live in this repo.
+
+---
+
+## 3. Verification status
+
+- **87 automated checks** (`cd tests && ./run_all.sh`) — all green at `81f5bf7`
+  on the dev sandbox (Python 3.11, aiortc 1.x). `test_e2e.py` does a real
+  WebRTC handshake (server + agent + viewer) with `--test-pattern`.
+- **Sandbox limits:** no GUI, no real screen to capture — `--test-pattern`
+  and unit tests cover everything headless. Real-machine validation
+  (macOS/Windows) is on the user's side; guides in `docs/`.
+
+---
+
+## 4. Environment setup (fresh sandbox)
+
+```bash
+# Python 3.10+ assumed
+pip install aiohttp aiortc numpy av websockets pytest
+# platform extras (agent): pyautogui (macOS), xdotool (Linux/X11)
+# none of these are needed for the unit tests; e2e needs aiortc only
+```
+
+Run everything: `cd /home/z/my-project/oslink-repo/tests && ./run_all.sh`
+
+---
+
+## 5. Auto-commit cron (re-arm after every reset)
+
+A recurring scheduled agent task keeps the repo updated every 5 minutes:
+
+- **Schedule:** `fixed_rate`, every **300 s**, timezone Asia/Calcutta
+- **Action (agentTurn):** if `/home/z/my-project/oslink-repo` exists →
+  `git add -A && git commit -m "chore: auto-checkpoint <UTC time>" && git push`
+  (skip silently when clean; re-clone first if the directory is missing);
+  update the "Last updated" line in `PROGRESS.md` when tasks change state.
+- **Why:** the user explicitly asked for ≤5-minute-granularity persistence;
+  5 min is also the scheduler minimum.
+
+---
+
+## 6. Conventions
+
+- Commit message style: `Area: what changed` + body bullets (see `git log`).
+- Never commit: tokens, `.apk`/`.exe` vendor files (see `.gitignore`).
+- Docs live in `docs/`, scripts in `tools/<name>/`, tests in `tests/`.
+- When a task in §2 changes state, update this file **in the same commit**.
