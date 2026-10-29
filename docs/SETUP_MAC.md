@@ -59,12 +59,32 @@ Useful server variants:
 python3 signaling_server.py 9000                  # different port
 python3 signaling_server.py --host 127.0.0.1      # reachable from this Mac only
 OSLINK_TOKEN=my-secret python3 signaling_server.py   # change the shared token
+
+# https + wss on the same port (self-signed, 30 seconds):
+openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
+  -subj "/CN=$(hostname)" \
+  -addext "subjectAltName=DNS:$(hostname),DNS:localhost,IP:127.0.0.1" \
+  -keyout key.pem -out cert.pem
+python3 signaling_server.py --tls-cert cert.pem --tls-key key.pem
 ```
+
+With TLS on, open `https://localhost:8443/` (accept the self-signed
+warning once in Safari/Chrome) — the page auto-connects via `wss://`.
+The agent pins the cert with `--tls-ca`:
+
+```bash
+python3 agent.py --server wss://localhost:8443 --room demo \
+  --tls-ca /path/to/cert.pem          # trust exactly that cert
+```
+
+(Use the hostname or IP you actually connect to in the SAN list — a cert
+for `localhost` won't validate when you dial `https://mymac.local:8443`.)
 
 > The token is a dev-grade shared secret: every agent and viewer must present
 > the same one to join. Change it whenever the server is reachable from a
 > network you don't fully trust, and prefer `--host 127.0.0.1` for local-only
-> sessions. Health check: `curl http://localhost:8443/api/health`.
+> sessions. Health check: `curl http://localhost:8443/api/health`
+> (or `curl --cacert cert.pem https://localhost:8443/api/health` with TLS).
 
 ## 3. First success — the test pattern (30 seconds, no permissions)
 

@@ -95,6 +95,25 @@ py signaling_server.py
 - Windows Firewall will prompt once to allow Python inbound on 8443
   (TCP) — allow it, or `New-NetFirewallRule -DisplayName oslink -Direction Inbound -LocalPort 8443 -Protocol TCP -Action Allow`.
 
+**Encrypt the signaling plane (https/wss):** generate a self-signed cert
+and restart with `--tls-cert/--tls-key` — same port, one flag:
+
+```bat
+openssl req -x509 -newkey rsa:2048 -nodes -days 365 ^
+  -subj "/CN=%COMPUTERNAME%" ^
+  -addext "subjectAltName=DNS:%COMPUTERNAME%,IP:192.168.1.42" ^
+  -keyout key.pem -out cert.pem
+py signaling_server.py --tls-cert cert.pem --tls-key key.pem
+```
+
+(Windows ships `openssl.exe` with Git for Windows — run it from the
+*Git Bash* prompt if cmd chokes on the `^` line breaks.) Browsers open
+`https://<this-pc>:8443/`, accept the self-signed warning once, and the
+page auto-connects via `wss://`. The agent pins the cert:
+`python agent.py --server wss://<this-pc>:8443 --tls-ca cert.pem …`.
+With a real certificate (Let's Encrypt / your LAN CA) no pinning is
+needed at all.
+
 ## 5. Control a Windows PC *from* elsewhere
 
 Nothing extra: the remote side (Mac browser, Android app, another PC's

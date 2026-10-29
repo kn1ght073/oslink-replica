@@ -26,15 +26,25 @@ touches media — all video/input flows P2P via WebRTC.
 Run:
   pip install aiohttp
   python3 signaling_server.py [port] [--host H]     # default 0.0.0.0:8443
+  python3 signaling_server.py --tls-cert c.pem --tls-key k.pem   # https/wss
+
+With --tls-cert/--tls-key the same port serves https:// and wss:// (one
+port still). Web browsers then auto-connect via wss (the page detects
+https). The agent needs either a publicly-trusted cert or --tls-ca to
+pin it. Self-signed quickstart:
+  openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
+    -subj "/CN=$(hostname)" -keyout key.pem -out cert.pem
 
 Token: env OSLINK_TOKEN (default "changeme-dev-token" — dev stub only!).
 
 Then open  http://localhost:8443/  in a browser for the web controller.
 """
 import argparse
+import hmac
 import json
 import logging
 import os
+import ssl
 import sys
 import uuid
 from pathlib import Path
@@ -102,7 +112,8 @@ async def handle_ws(request):
                 if role is not None:
                     await ws.send_json({"op": "error", "why": "already joined"})
                     continue
-                if m.get("token") != AUTH_TOKEN:
+                if not hmac.compare_digest(str(m.get("token", "")), AUTH_TOKEN):
+                    # constant-time compare; also survives non-str tokens
                     await ws.send_json({"op": "error", "why": "bad token"})
                     continue
                 role = m.get("role")
@@ -177,29 +188,55 @@ def build_app() -> web.Application:
     return app
 
 
+def build_ssl_context(cert: str, key: str) -> ssl.SSLContext:
+    """Server-side TLS context for https + wss on the same port."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(cert, key)
+    return ctx
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     ap.add_argument("port", nargs="?", type=int, default=8443)
     ap.add_argument("--host", default="0.0.0.0",
                     help="bind address (use 127.0.0.1 for localhost-only)")
+    ap.add_argument("--tls-cert", metavar="PEM",
+                    help="TLS certificate (enables https/wss on this port)")
+    ap.add_argument("--tls-key", metavar="PEM",
+                    help="TLS private key matching --tls-cert")
     args = ap.parse_args()
+
+    if bool(args.tls_cert) != bool(args.tls_key):
+        sys.exit("--tls-cert and --tls-key must be given together")
+    ssl_ctx = None
+    if args.tls_cert:
+        for p in (args.tls_cert, args.tls_key):
+            if not Path(p).exists():
+                sys.exit(f"TLS file not found: {p}")
+        ssl_ctx = build_ssl_context(args.tls_cert, args.tls_key)
 
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
 
-    url = f"http://localhost:{args.port}/"
+    scheme = "https" if ssl_ctx else "http"
+    ws_scheme = "wss" if ssl_ctx else "ws"
+    url = f"{scheme}://localhost:{args.port}/"
     print("=" * 62)
     print(" OSLink replica — signaling server")
     print(f" web controller : {url}")
-    print(f" signaling ws  : ws://<host>:{args.port}  (same port)")
+    print(f" signaling ws  : {ws_scheme}://<host>:{args.port}  (same port)")
     print(f" token         : {'OSLINK_TOKEN env' if os.environ.get('OSLINK_TOKEN') else 'changeme-dev-token (dev default)'}")
+    if ssl_ctx:
+        print(" tls           : ON — cert must be trusted by browsers and")
+        print("                 the agent (self-signed: agent --tls-ca cert.pem)")
     if args.host == "0.0.0.0":
         print(" note: bound to all interfaces (LAN reachable).")
         print("       use --host 127.0.0.1 for localhost-only.")
     print("=" * 62)
 
     web.run_app(build_app(), host=args.host, port=args.port, print=None,
-                access_log=None)
+                access_log=None, ssl_context=ssl_ctx)
 
 
 if __name__ == "__main__":

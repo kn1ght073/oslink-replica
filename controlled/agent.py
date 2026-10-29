@@ -49,6 +49,7 @@ import argparse
 import asyncio
 import json
 import logging
+import ssl
 import sys
 import threading
 import time
@@ -970,6 +971,28 @@ class AgentSession:
             await self.close_pc()
 
 
+def agent_ssl_context(args):
+    """Client TLS for wss:// signaling.
+
+    * --tls-ca <pem>      trust exactly that CA/cert (self-signed pinning)
+    * --tls-insecure      accept any cert — dev only, loud warning
+    * default: system CA store (Let's Encrypt etc. just work)
+    ws:// URLs get None (plaintext, loopback dev).
+    """
+    if not str(args.server).lower().startswith("wss://"):
+        return None
+    ctx = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH)
+    if args.tls_ca:
+        ctx.load_verify_locations(args.tls_ca)
+        log.info("tls: pinning CA from %s", args.tls_ca)
+    elif args.tls_insecure:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        log.warning("tls: CERT VERIFICATION DISABLED (--tls-insecure) — "
+                    "anyone between you and the server can impersonate it")
+    return ctx
+
+
 async def main_async(args, touch=None):
     # keep trying to reach the signaling server — the agent is often
     # started before the server is fully up (or the server restarts)
@@ -977,7 +1000,8 @@ async def main_async(args, touch=None):
     for attempt in range(60):
         try:
             ws = await websockets.connect(args.server, max_size=1 << 20,
-                                          open_timeout=10)
+                                          open_timeout=10,
+                                          ssl=agent_ssl_context(args))
             break
         except (OSError, asyncio.TimeoutError):
             if attempt == 0:
@@ -1036,6 +1060,11 @@ if __name__ == "__main__":
     ap.add_argument("--stun", action="append", default=None,
                     help="STUN url, repeatable ('none' disables; loopback "
                          "needs none and starts fastest)")
+    ap.add_argument("--tls-ca", default=None, metavar="PEM",
+                    help="trust this CA/cert for wss:// signaling "
+                         "(self-signed: pass the server's cert.pem)")
+    ap.add_argument("--tls-insecure", action="store_true",
+                    help="skip TLS verification for wss:// (dev only!)")
     ap.add_argument("--test-pattern", action="store_true",
                     help="synthetic video source (no screen/permissions needed)")
     args = ap.parse_args()
