@@ -14,14 +14,17 @@ Wire format (protocol buffers, proto3 encoding rules):
     wire types: 0=varint  1=fixed64(double)  2=length-delimited  5=fixed32(float)
     proto3 omits fields at their default value (0, 0.0, "", false, empty list);
     the decoder fills defaults back in. Unknown fields are skipped, unknown
-    message types decode to {"type": "unknown"} — forward compatible.
+    message types decode to {"type": "unknown_<n>"} — forward compatible.
+    ONE exception to default-omission: Key.down is ALWAYS written, because
+    the JSON plane defaults it to true (InputHandler) — an omitted false
+    would silently turn every key release into a press.
 
-Session negotiation: the controller sends the first datachannel frame.
-Text frame (JSON)  -> session speaks JSON v1 forever (old controllers).
-Binary frame (Msg) -> the agent locks binary mode and replies in kind; the
-JSON `screen_meta` it may already have sent on channel open is simply
-superseded by the binary one that follows. Both sides accept both formats
-on receive, so nothing breaks during the transition.
+Session negotiation (see controlled/agent.py): both sides always accept
+both formats per message (string = JSON v1, binary = rc.Msg). The JSON
+`hello` may carry "pb": true to OFFER v2; the agent then answers in binary
+and keeps binary for the rest of the session. Old controllers never set
+the flag and stay on JSON; old agents ignore the unknown key. The JSON
+`screen_meta` announce sent on channel open simply precedes the switch.
 
 The dict shapes are deliberately identical to the JSON v1 messages
 ({"type": "touch", "seq": N, "pointers": [...]}) so InputHandler handles
@@ -82,6 +85,15 @@ def _w_vint(buf: bytearray, field: int, val: int):
         buf += _tag(field, 0) + _varint(val)
 
 
+def _w_vint_always(buf: bytearray, field: int, val: int):
+    """Write even when 0 — reserved for fields whose JSON consumer has a
+    DIFFERENT default than proto3 (Key.down: JSON default true, proto3
+    false). Without this, an omitted down=false would decode as 'missing'
+    and InputHandler's m.get("down", True) would turn key releases into
+    presses."""
+    buf += _tag(field, 0) + _varint(val)
+
+
 def _w_f64(buf: bytearray, field: int, val: float):
     if val:                                   # proto3: skip 0.0
         buf += _tag(field, 1) + struct.pack("<d", val)
@@ -107,7 +119,7 @@ def _enc_hello(m: dict) -> bytes:
     b = bytearray()
     _w_str(b, 1, str(m.get("deviceId", "") or ""))
     _w_str(b, 2, str(m.get("deviceName", "") or ""))
-    _w_vint(b, 3, int(m.get("protocol", 2)))
+    _w_vint(b, 3, int(m.get("protocol", 0) or 0))
     _w_vint(b, 4, int(m.get("screenW", m.get("w", 0)) or 0))
     _w_vint(b, 5, int(m.get("screenH", m.get("h", 0)) or 0))
     _w_vint(b, 6, int(m.get("mw", m.get("maxW", 0)) or 0))
@@ -155,9 +167,18 @@ def _enc_wheel(m: dict) -> bytes:
 def _enc_key(m: dict) -> bytes:
     b = bytearray()
     _w_vint(b, 1, int(m.get("vk", 0)))
-    if m.get("down"):
-        _w_vint(b, 2, 1)
+    # ALWAYS on the wire: see _w_vint_always (down=false must survive)
+    _w_vint_always(b, 2, 1 if m.get("down") else 0)
     if m.get("unicode"):
+        _w_vint(b, 3, 1)
+    return bytes(b)
+
+
+def _enc_cursor(m: dict) -> bytes:
+    b = bytearray()
+    _w_f64(b, 1, float(m.get("x", 0.0)))
+    _w_f64(b, 2, float(m.get("y", 0.0)))
+    if m.get("visible"):
         _w_vint(b, 3, 1)
     return bytes(b)
 
@@ -183,10 +204,11 @@ def _enc_ack(m: dict) -> bytes:
 _ENCODERS = {
     "hello": (F_HELLO, _enc_hello), "hello_ack": None, "heartbeat": None,
     "heartbeat_ack": None, "bye": None,
-    "screen_meta": (F_SMETA, _enc_smeta), "cursor": None,
+    "screen_meta": (F_SMETA, _enc_smeta), "cursor": (F_CURSOR, _enc_cursor),
     "touch": (F_TOUCH, _enc_touch), "wheel": (F_WHEEL, _enc_wheel),
     "key": (F_KEY, _enc_key), "text": (F_TEXT, _enc_text),
-    "clipboard_set": None, "clipboard_req": None, "clipboard": None,
+    "clipboard_set": (F_CLIP, _enc_text), "clipboard_req": None,
+    "clipboard": (F_CLIP, _enc_text),
     "input_ack": (F_ACK, _enc_ack),
 }
 
@@ -206,6 +228,10 @@ def encode_msg(m: dict) -> bytes:
         field, enc = entry
         _w_ld(out, field, enc(m))
     return bytes(out)
+
+
+# note: message dicts may carry a JSON-only "pb" flag (protobuf offer in the
+# hello) and "protocol" metadata — unknown keys are simply not encoded.
 
 
 # ───────────────────────── decode primitives ─────────────────────────
@@ -316,7 +342,7 @@ def _dec_touch(v: bytes) -> dict:
 
 
 def _dec_wheel(v: bytes) -> dict:
-    m: dict = {}
+    m: dict = {"x": 0.0, "y": 0.0, "dy": 0.0, "dx": 0.0, "inverted": False}
     for f, w, val in _iter_fields(memoryview(v)):
         if f == 1 and w == 1:
             m["x"] = struct.unpack("<d", val)[0]
@@ -332,7 +358,10 @@ def _dec_wheel(v: bytes) -> dict:
 
 
 def _dec_key(v: bytes) -> dict:
-    m: dict = {}
+    # absent down = proto3 default FALSE = release (the JSON plane's
+    # "absent = pressed" rule does NOT apply here; our encoder always
+    # writes the field, so absence only happens with foreign senders)
+    m: dict = {"vk": 0, "down": False, "unicode": False}
     for f, w, val in _iter_fields(memoryview(v)):
         if f == 1 and w == 0:
             m["vk"] = val
@@ -340,6 +369,18 @@ def _dec_key(v: bytes) -> dict:
             m["down"] = bool(val)
         elif f == 3 and w == 0:
             m["unicode"] = bool(val)
+    return m
+
+
+def _dec_cursor(v: bytes) -> dict:
+    m: dict = {}
+    for f, w, val in _iter_fields(memoryview(v)):
+        if f == 1 and w == 1:
+            m["x"] = struct.unpack("<d", val)[0]
+        elif f == 2 and w == 1:
+            m["y"] = struct.unpack("<d", val)[0]
+        elif f == 3 and w == 0:
+            m["visible"] = bool(val)
     return m
 
 
@@ -375,8 +416,9 @@ def _unpack_packed(v: bytes):
 
 
 _DECODERS = {
-    F_HELLO: _dec_hello, F_SMETA: _dec_smeta, F_TOUCH: _dec_touch,
-    F_WHEEL: _dec_wheel, F_KEY: _dec_key, F_TEXT: _dec_text, F_ACK: _dec_ack,
+    F_HELLO: _dec_hello, F_SMETA: _dec_smeta, F_CURSOR: _dec_cursor,
+    F_TOUCH: _dec_touch, F_WHEEL: _dec_wheel, F_KEY: _dec_key,
+    F_TEXT: _dec_text, F_CLIP: _dec_text, F_ACK: _dec_ack,
 }
 
 
@@ -390,15 +432,15 @@ def decode_msg(b) -> dict | None:
         body = None
         for f, w, val in _iter_fields(env):
             if f == F_TYPE and w == 0:
-                out["type"] = MsgTypes.get(val, "unknown")
+                out["type"] = MsgTypes.get(val, f"unknown_{val}")
             elif f == F_SEQ and w == 0:
                 out["seq"] = val
             elif f == F_TIMEUS and w == 0:
                 out["timeUs"] = val
             elif f in _DECODERS and w == 2:
                 body = _DECODERS[f](val)
-        if out["type"] == "unknown":
-            return {"type": "unknown"}
+        if str(out["type"]).startswith("unknown"):
+            return {"type": out["type"]}
         if body:
             out.update(body)
         return out

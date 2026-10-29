@@ -165,55 +165,34 @@ if (S.cmdAsCtrl) { $('cmdBtn').classList.add('on'); $('cmdBtn').textContent = '�
 
 /*RC-PROTO-BEGIN*/
 // ── protobuf framing of the control channel (proto/remotecontrol.proto) ─
-// Mirror of controlled/proto_rc.py — tests/test_proto.py cross-checks the
-// two encoders byte-for-byte via node. Datachannel convention:
-//   string frame = JSON (v1)   ·   binary frame = one rc.Msg protobuf.
-// The hello (JSON) carries pb:true to offer protobuf; the agent switches
-// to binary and the first binary reply flips S.pb on. Old agents ignore
-// the unknown field and everything stays JSON.
+// Byte-for-byte mirror of controlled/rcpb.py (protocol v2). Datachannel
+// convention: string frame = JSON v1 · binary frame = one serialized rc.Msg.
+// The JSON hello carries pb:true to OFFER v2; the agent then answers in
+// binary and S.pb flips on its first binary reply. Old agents ignore the
+// unknown hello key and everything stays JSON. tests/test_proto.py proves
+// both encoders produce identical bytes (via node).
+// proto3 rule: default values (0, 0.0, "", false, []) are OMITTED and the
+// decoder fills them back in. ONE exception: Key.down is always written —
+// the JSON plane defaults it to true, an omitted false would turn key
+// releases into presses.
 const RC_TYPE = {hello: 0, hello_ack: 1, heartbeat: 2, heartbeat_ack: 3, bye: 4,
   screen_meta: 10, cursor: 11, touch: 20, wheel: 21, key: 22, text: 23,
   clipboard_set: 24, clipboard_req: 25, clipboard: 26, input_ack: 30};
 const RC_TYPE_NAME = {}; for (const k in RC_TYPE) RC_TYPE_NAME[RC_TYPE[k]] = k;
 const RC_PHASE = {down: 0, move: 1, up: 2, cancel: 3};
 const RC_PHASE_NAME = ['down', 'move', 'up', 'cancel'];
-const RC_BUTTON = {none: 0, left: 1, middle: 2, right: 3};
-const RC_BUTTON_NAME = ['none', 'left', 'middle', 'right'];
+const RC_BUTTON = {left: 0, middle: 1, right: 2, none: 3};
+const RC_BUTTON_NAME = ['left', 'middle', 'right', 'none'];
+// body field no per type (absent = no body on the wire, like rcpb.py)
+const RC_HAS_BODY = {hello: 10, screen_meta: 11, cursor: 12, touch: 20,
+  wheel: 21, key: 22, text: 23, clipboard_set: 24, clipboard: 24,
+  input_ack: 30};
 
-// field no -> [dict key, kind]; same tables as controlled/proto_rc.py
-const RC_SCHEMAS = {
-  Hello: {1: ['device_id', 'string'], 2: ['device_name', 'string'],
-    3: ['protocol', 'varint'], 4: ['screen_w', 'varint'], 5: ['screen_h', 'varint'],
-    6: ['mw', 'varint'], 7: ['fps', 'varint'], 8: ['bw', 'varint']},
-  ScreenMeta: {1: ['w', 'varint'], 2: ['h', 'varint'], 3: ['fps', 'varint'], 4: ['dpi', 'varint']},
-  Cursor: {1: ['x', 'double'], 2: ['y', 'double'], 3: ['visible', 'bool']},
-  Pointer: {1: ['id', 'varint'], 2: ['x', 'double'], 3: ['y', 'double'],
-    4: ['phase', 'varint'], 5: ['pressure', 'float'], 6: ['button', 'varint']},
-  Touch: {1: ['pointers', 'rmsg:Pointer']},
-  Wheel: {1: ['x', 'double'], 2: ['y', 'double'], 3: ['dy', 'double'],
-    4: ['dx', 'double'], 5: ['inverted', 'bool']},
-  Key: {1: ['vk', 'varint'], 2: ['down', 'bool'], 3: ['unicode', 'bool']},
-  Text: {1: ['text', 'string']},
-  InputAck: {1: ['appliedSeq', 'varint'], 2: ['missing', 'packed:varint'], 3: ['lagMs', 'double']},
-};
-const RC_ENV = {
-  1: ['type', 'varint'], 2: ['seq', 'varint'], 3: ['t', 'varint'],
-  10: ['hello', 'msg:Hello'], 11: ['screen_meta', 'msg:ScreenMeta'],
-  12: ['cursor', 'msg:Cursor'], 20: ['touch', 'msg:Touch'],
-  21: ['wheel', 'msg:Wheel'], 22: ['key', 'msg:Key'], 23: ['text', 'msg:Text'],
-  24: ['clipboard', 'msg:Text'], 30: ['input_ack', 'msg:InputAck'],
-};
-// JSON type -> [envelope body field no, schema name] (no entry = no body)
-const RC_BODIES = {hello: [10, 'Hello'], screen_meta: [11, 'ScreenMeta'],
-  cursor: [12, 'Cursor'], touch: [20, 'Touch'], wheel: [21, 'Wheel'],
-  key: [22, 'Key'], text: [23, 'Text'], clipboard_set: [24, 'Text'],
-  clipboard: [24, 'Text'], input_ack: [30, 'InputAck']};
-
-function rcVarint(n) {                    // non-negative integers < 2^53
+function rcVarint(n) {
   n = Math.floor(Number(n));
   const out = [];
   for (;;) {
-    let b = n % 128;
+    const b = n % 128;
     n = Math.floor(n / 128);
     if (n > 0) out.push(b | 0x80); else { out.push(b); return out; }
   }
@@ -223,176 +202,249 @@ function rcReadVarint(u8, i) {
   for (;;) {
     if (i >= u8.length) throw new Error('truncated varint');
     const b = u8[i++];
-    n += (b & 0x7F) * Math.pow(2, shift);  // no 32-bit overflow
+    n += (b & 0x7F) * Math.pow(2, shift);   // safe beyond 32 bits
     if (!(b & 0x80)) return [n, i];
     shift += 7;
     if (shift > 49) throw new Error('varint too long');
   }
 }
-function rcSkip(u8, i, wt) {              // skip unknown field payload
-  if (wt === 0) { const r = rcReadVarint(u8, i); return r[1]; }
+function rcSkip(u8, i, wt) {                // skip unknown field payload
+  if (wt === 0) return rcReadVarint(u8, i)[1];
   if (wt === 1) return i + 8;
   if (wt === 5) return i + 4;
   if (wt === 2) { const r = rcReadVarint(u8, i); return r[1] + r[0]; }
   throw new Error('unsupported wire type ' + wt);
 }
 
-function rcEncMsg(schema, d) {
-  const out = [];
-  const nos = Object.keys(schema).map(Number).sort((a, b) => a - b);
-  for (const no of nos) {
-    const key = schema[no][0], kind = schema[no][1];
-    const v = d[key];
-    if (v === undefined || v === null) continue;
-    if (kind === 'packed:varint') {
-      if (!v.length) continue;
-      const payload = [];
-      for (const x of v) payload.push(...rcVarint(x));
-      out.push(...rcVarint(no * 8 + 2), ...rcVarint(payload.length), ...payload);
-    } else if (kind.startsWith('rmsg:') || kind.startsWith('msg:')) {
-      const sub = kind.split(':')[1];
-      const items = kind.startsWith('rmsg:') ? v : [v];
-      for (const item of items) {
-        const payload = rcEncMsg(RC_SCHEMAS[sub], item);
-        out.push(...rcVarint(no * 8 + 2), ...rcVarint(payload.length), ...payload);
+// writer bound to a byte array — mirrors rcpb._w_* helpers
+function rcW(a) {
+  return {
+    v(f, v) { v = Math.floor(Number(v) || 0);                 // varint, skip 0
+      if (v) a.push(...rcVarint(f * 8), ...rcVarint(v)); },
+    va(f, v) { a.push(...rcVarint(f * 8),                     // varint, always
+      ...rcVarint(Math.floor(Number(v) || 0))); },
+    f64(f, v) { v = Number(v) || 0; if (v) {                  // double, skip 0
+      const dv = new DataView(new ArrayBuffer(8));
+      dv.setFloat64(0, v, true);
+      a.push(...rcVarint(f * 8 + 1), ...new Uint8Array(dv.buffer)); } },
+    f32(f, v) { v = Number(v) || 0; if (v) {                  // float, skip 0
+      const dv = new DataView(new ArrayBuffer(4));
+      dv.setFloat32(0, v, true);
+      a.push(...rcVarint(f * 8 + 5), ...new Uint8Array(dv.buffer)); } },
+    str(f, s) { s = String(s == null ? '' : s); if (s) {      // utf8, skip ""
+      const b = Array.from(new TextEncoder().encode(s));
+      a.push(...rcVarint(f * 8 + 2), ...rcVarint(b.length), ...b); } },
+    ld(f, b) { a.push(...rcVarint(f * 8 + 2), ...rcVarint(b.length), ...b); },
+  };
+}
+
+function rcEncode(d) {                      // internal dict -> rc.Msg bytes
+  const t = String(d.type || '');
+  if (!(t in RC_TYPE)) throw new Error('cannot encode type ' + t);
+  const out = [], w = rcW(out), body = [], b = rcW(body);
+  w.v(1, RC_TYPE[t]);                       // 0 (hello) omitted per proto3
+  w.v(2, d.seq);
+  w.v(3, d.timeUs);
+  switch (t) {
+    case 'hello':
+      b.str(1, d.deviceId); b.str(2, d.deviceName);
+      b.v(3, d.protocol);
+      b.v(4, d.screenW !== undefined ? d.screenW : d.w);
+      b.v(5, d.screenH !== undefined ? d.screenH : d.h);
+      b.v(6, d.mw !== undefined ? d.mw : d.maxW);
+      b.v(7, d.fps !== undefined ? d.fps : d.fpsHint);
+      b.v(8, d.bw !== undefined ? d.bw : d.bwBps);
+      break;
+    case 'screen_meta':
+      b.v(1, d.w !== undefined ? d.w : d.widthPx);
+      b.v(2, d.h !== undefined ? d.h : d.heightPx);
+      b.v(3, d.fps); b.v(4, d.dpi); b.str(5, d.rotation);
+      break;
+    case 'cursor':
+      b.f64(1, d.x); b.f64(2, d.y); b.v(3, d.visible ? 1 : 0);
+      break;
+    case 'touch':
+      for (const p of (d.pointers || [])) { // repeated Pointer, field 1
+        const pb = [], q = rcW(pb);
+        q.v(1, p.id); q.f64(2, p.x); q.f64(3, p.y);
+        q.v(4, RC_PHASE[p.phase || 'move'] ?? 1);
+        q.f32(5, p.pressure);
+        q.v(6, RC_BUTTON[p.button || 'left'] ?? 0);
+        body.push(...rcVarint(1 * 8 + 2), ...rcVarint(pb.length), ...pb);
       }
-    } else if (kind === 'string') {
-      const payload = Array.from(new TextEncoder().encode(String(v)));
-      out.push(...rcVarint(no * 8 + 2), ...rcVarint(payload.length), ...payload);
-    } else if (kind === 'double' || kind === 'float') {
-      const size = kind === 'double' ? 8 : 4;
-      const dv = new DataView(new ArrayBuffer(size));
-      dv[kind === 'double' ? 'setFloat64' : 'setFloat32'](0, Number(v), true);
-      out.push(...rcVarint(no * 8 + (kind === 'double' ? 1 : 5)),
-               ...new Uint8Array(dv.buffer));
-    } else if (kind === 'bool') {
-      out.push(...rcVarint(no * 8), v ? 1 : 0);
-    } else {
-      out.push(...rcVarint(no * 8), ...rcVarint(v));
+      break;
+    case 'wheel':
+      b.f64(1, d.x); b.f64(2, d.y); b.f64(3, d.dy); b.f64(4, d.dx);
+      if (d.inverted) b.v(5, 1);
+      break;
+    case 'key':
+      b.v(1, d.vk);
+      b.va(2, d.down ? 1 : 0);              // ALWAYS on the wire
+      if (d.unicode) b.v(3, 1);
+      break;
+    case 'text': case 'clipboard_set': case 'clipboard':
+      b.str(1, d.text);
+      break;
+    case 'input_ack': {
+      b.v(1, d.appliedSeq);
+      const missing = (d.missing || []).map(Number);
+      if (missing.length) {
+        const pk = [];
+        for (const x of missing) pk.push(...rcVarint(x));
+        b.ld(2, pk);                        // packed repeated uint32
+      }
+      if (d.inputLagMs) b.f64(3, d.inputLagMs);
+      break;
     }
   }
-  return out;
+  const bf = RC_HAS_BODY[t];
+  if (bf !== undefined) w.ld(bf, body);     // body field always written
+  return Uint8Array.from(out);
 }
 
-function rcDecMsg(schema, u8, start, end) {
-  const d = {};
-  let i = start;
-  while (i < end) {
-    let r = rcReadVarint(u8, i); i = r[1];
-    const no = r[0] / 8 | 0, wt = r[0] % 8;
-    const spec = schema[no];
-    if (!spec) { i = rcSkip(u8, i, wt); continue; }
-    const key = spec[0], kind = spec[1];
-    if (kind === 'packed:varint') {
-      if (wt === 2) {
-        r = rcReadVarint(u8, i); i = r[1];
-        const lst = d[key] || (d[key] = []);
-        const chunkEnd = i + r[0];
-        while (i < chunkEnd) { r = rcReadVarint(u8, i); lst.push(r[0]); i = r[1]; }
-      } else if (wt === 0) {
-        r = rcReadVarint(u8, i); i = r[1];
-        (d[key] || (d[key] = [])).push(r[0]);
-      } else throw new Error('bad wire type ' + wt);
-    } else if (kind === 'double' || kind === 'float') {
-      const size = kind === 'double' ? 8 : 4;
-      if (wt !== (kind === 'double' ? 1 : 5)) throw new Error('bad wire type ' + wt);
-      d[key] = new DataView(u8.buffer, u8.byteOffset + i, size)
-        [kind === 'double' ? 'getFloat64' : 'getFloat32'](0, true);
-      if (kind === 'float') d[key] = Math.round(d[key] * 1e7) / 1e7;
-      i += size;
-    } else if (kind === 'string') {
-      if (wt !== 2) throw new Error('bad wire type ' + wt);
-      r = rcReadVarint(u8, i); i = r[1];
-      d[key] = new TextDecoder().decode(u8.subarray(i, i + r[0]));
-      i += r[0];
-    } else if (kind.startsWith('rmsg:') || kind.startsWith('msg:')) {
-      if (wt !== 2) throw new Error('bad wire type ' + wt);
-      r = rcReadVarint(u8, i); i = r[1];
-      const sub = rcDecMsg(RC_SCHEMAS[kind.split(':')[1]], u8, i, i + r[0]);
-      i += r[0];
-      if (kind.startsWith('rmsg:')) (d[key] || (d[key] = [])).push(sub);
-      else d[key] = sub;
-    } else if (kind === 'bool') {
-      if (wt !== 0) throw new Error('bad wire type ' + wt);
-      r = rcReadVarint(u8, i); i = r[1]; d[key] = !!r[0];
-    } else {
-      if (wt !== 0) throw new Error('bad wire type ' + wt);
-      r = rcReadVarint(u8, i); i = r[1]; d[key] = r[0];
+const rcUtf8 = new TextDecoder();
+function rcFields(u8) {                     // yields [field, wire, value]
+  return (function* () {
+    let i = 0;
+    while (i < u8.length) {
+      let r = rcReadVarint(u8, i); i = r[1];
+      const ff = r[0] / 8 | 0, wt = r[0] % 8;
+      let val;
+      if (wt === 0) { r = rcReadVarint(u8, i); val = r[0]; i = r[1]; }
+      else if (wt === 1) { if (i + 8 > u8.length) throw new Error('truncated fixed64'); val = u8.subarray(i, i + 8); i += 8; }
+      else if (wt === 2) { r = rcReadVarint(u8, i); if (r[1] + r[0] > u8.length) throw new Error('truncated field'); val = u8.subarray(r[1], r[1] + r[0]); i = r[1] + r[0]; }
+      else if (wt === 5) { if (i + 4 > u8.length) throw new Error('truncated fixed32'); val = u8.subarray(i, i + 4); i += 4; }
+      else throw new Error('bad wire type ' + wt);
+      yield [ff, wt, val];
     }
-  }
-  return d;
+  })();
 }
+const rcF64 = v => new DataView(v.buffer, v.byteOffset, 8).getFloat64(0, true);
+const rcF32 = v => new DataView(v.buffer, v.byteOffset, 4).getFloat32(0, true);
 
-function rcEncode(d) {                    // internal dict -> rc.Msg bytes
-  const tnum = RC_TYPE[d.type];
-  if (tnum === undefined) throw new Error('cannot encode type ' + d.type);
-  const env = {type: tnum};
-  if (d.seq) env.seq = Math.floor(d.seq);
-  if (d.t) env.t = Math.floor(d.t);
-  const body = RC_BODIES[d.type];
-  if (body) {
-    const no = body[0], name = body[1];
-    let b;
-    if (d.type === 'touch') {
-      b = {pointers: (d.pointers || []).map(p => {
-        const q = {};
-        if (p.id !== undefined && p.id !== null) q.id = p.id;
-        if (p.x !== undefined && p.x !== null) q.x = p.x;
-        if (p.y !== undefined && p.y !== null) q.y = p.y;
-        q.phase = RC_PHASE[p.phase || 'move'];
-        if (p.pressure !== undefined && p.pressure !== null) q.pressure = p.pressure;
-        q.button = RC_BUTTON[p.button || 'left'];
-        return q;
-      })};
-    } else if (d.type === 'hello') {
-      b = {}; for (const k of ['device_id', 'device_name', 'protocol',
-        'screen_w', 'screen_h', 'mw', 'fps', 'bw'])
-        if (d[k] !== undefined && d[k] !== null) b[k] = d[k];
-    } else if (d.type === 'screen_meta') {
-      b = {}; for (const k of ['w', 'h', 'fps', 'dpi'])
-        if (d[k] !== undefined && d[k] !== null) b[k] = d[k];
-    } else if (d.type === 'text' || d.type === 'clipboard_set' || d.type === 'clipboard') {
-      b = {text: String(d.text || '')};
-    } else {
-      b = {};
-      for (const k in d) if (RC_SCHEMAS[name].some(s => s[0] === k)) b[k] = d[k];
+function rcDecBody(f, u8) {                 // body bytes -> dict (mirrors rcpb)
+  const m = {};
+  switch (f) {
+    case 10:                                // Hello
+      for (const [ff, wt, v] of rcFields(u8)) {
+        if (ff === 1 && wt === 2) m.deviceId = rcUtf8.decode(v);
+        else if (ff === 2 && wt === 2) m.deviceName = rcUtf8.decode(v);
+        else if (ff === 3 && wt === 0) m.protocol = v;
+        else if (ff === 4 && wt === 0) m.screenW = v;
+        else if (ff === 5 && wt === 0) m.screenH = v;
+        else if (ff === 6 && wt === 0) m.mw = v;
+        else if (ff === 7 && wt === 0) m.fps = v;
+        else if (ff === 8 && wt === 0) m.bw = v;
+      }
+      return m;
+    case 11:                                // ScreenMeta
+      for (const [ff, wt, v] of rcFields(u8)) {
+        if (ff === 1 && wt === 0) m.w = v;
+        else if (ff === 2 && wt === 0) m.h = v;
+        else if (ff === 3 && wt === 0) m.fps = v;
+        else if (ff === 4 && wt === 0) m.dpi = v;
+        else if (ff === 5 && wt === 2) m.rotation = rcUtf8.decode(v);
+      }
+      return m;
+    case 12:                                // Cursor
+      for (const [ff, wt, v] of rcFields(u8)) {
+        if (ff === 1 && wt === 1) m.x = rcF64(v);
+        else if (ff === 2 && wt === 1) m.y = rcF64(v);
+        else if (ff === 3 && wt === 0) m.visible = !!v;
+      }
+      return m;
+    case 20: {                              // Touch -> pointers (defaults filled)
+      const out = [];
+      for (const [ff, wt, v] of rcFields(u8)) {
+        if (ff !== 1 || wt !== 2) continue;
+        const p = {id: 0, x: 0, y: 0, phase: 'down', pressure: 0, button: 'left'};
+        for (const [pf, pw, pv] of rcFields(v)) {
+          if (pf === 1 && pw === 0) p.id = pv;
+          else if (pf === 2 && pw === 1) p.x = rcF64(pv);
+          else if (pf === 3 && pw === 1) p.y = rcF64(pv);
+          else if (pf === 4 && pw === 0) p.phase = RC_PHASE_NAME[pv] || 'move';
+          else if (pf === 5 && pw === 5) p.pressure = Math.round(rcF32(pv) * 1e6) / 1e6;
+          else if (pf === 6 && pw === 0) p.button = RC_BUTTON_NAME[pv] ?? 'left';
+        }
+        out.push(p);
+      }
+      return {pointers: out};
     }
-    env[RC_ENV[no][0]] = b;
+    case 21:                                // Wheel (defaults filled, like rcpb)
+      Object.assign(m, {x: 0, y: 0, dy: 0, dx: 0, inverted: false});
+      for (const [ff, wt, v] of rcFields(u8)) {
+        if (ff === 1 && wt === 1) m.x = rcF64(v);
+        else if (ff === 2 && wt === 1) m.y = rcF64(v);
+        else if (ff === 3 && wt === 1) m.dy = rcF64(v);
+        else if (ff === 4 && wt === 1) m.dx = rcF64(v);
+        else if (ff === 5 && wt === 0) m.inverted = !!v;
+      }
+      return m;
+    case 22:                                // Key (defaults filled, like rcpb)
+      // absent down = proto3 FALSE = release (JSON's absent=pressed rule
+      // does NOT apply on the binary plane; our encoder always writes it)
+      Object.assign(m, {vk: 0, down: false, unicode: false});
+      for (const [ff, wt, v] of rcFields(u8)) {
+        if (ff === 1 && wt === 0) m.vk = v;
+        else if (ff === 2 && wt === 0) m.down = !!v;
+        else if (ff === 3 && wt === 0) m.unicode = !!v;
+      }
+      return m;
+    case 23: case 24:                       // Text / Clipboard
+      for (const [ff, wt, v] of rcFields(u8)) {
+        if (ff === 1 && wt === 2) return {text: rcUtf8.decode(v)};
+      }
+      return {};
+    case 30:                                // InputAck
+      for (const [ff, wt, v] of rcFields(u8)) {
+        if (ff === 1 && wt === 0) m.appliedSeq = v;
+        else if (ff === 2 && wt === 2) {    // packed
+          const lst = m.missing || (m.missing = []);
+          let i = 0;
+          while (i < v.length) { const r = rcReadVarint(v, i); lst.push(r[0]); i = r[1]; }
+        } else if (ff === 2 && wt === 0) {  // unpacked tolerated
+          (m.missing || (m.missing = [])).push(v);
+        } else if (ff === 3 && wt === 1) m.inputLagMs = rcF64(v);
+      }
+      m.missing = m.missing || [];
+      return m;
   }
-  return Uint8Array.from(rcEncMsg(RC_ENV, env));
+  return {};
 }
 
-function rcDecode(data) {                 // rc.Msg bytes -> internal dict
+function rcDecode(data) {                   // rc.Msg bytes -> dict (null if bad)
   const u8 = data instanceof Uint8Array ? data : new Uint8Array(data);
-  const env = rcDecMsg(RC_ENV, u8, 0, u8.length);
-  const tnum = env.type || 0;
-  const t = RC_TYPE_NAME[tnum];
-  const out = {type: t === undefined ? 'unknown_' + tnum : t};
-  if (env.seq) out.seq = env.seq;
-  if (env.t) out.t = env.t;
-  if (tnum === 20 && env.touch) {          // Touch needs enum -> string
-    out.pointers = (env.touch.pointers || []).map(p => {
-      const q = {};
-      if (p.id !== undefined) q.id = p.id;
-      if (p.x !== undefined) q.x = p.x;
-      if (p.y !== undefined) q.y = p.y;
-      if (p.phase !== undefined) q.phase = RC_PHASE_NAME[p.phase] || 'move';
-      if (p.pressure !== undefined) q.pressure = p.pressure;
-      if (p.button !== undefined) q.button = RC_BUTTON_NAME[p.button] || 'left';
-      return q;
-    });
-    return out;
+  if (!u8.length) return null;
+  try {
+    const d = {};
+    let i = 0, type = 'hello', body = null, bodyF = -1;
+    while (i < u8.length) {
+      let r = rcReadVarint(u8, i); i = r[1];
+      const f = r[0] / 8 | 0, wt = r[0] % 8;
+      if (f === 1 && wt === 0) { r = rcReadVarint(u8, i); type = RC_TYPE_NAME[r[0]] || ('unknown_' + r[0]); i = r[1]; }
+      else if (f === 2 && wt === 0) { r = rcReadVarint(u8, i); d.seq = r[0]; i = r[1]; }
+      else if (f === 3 && wt === 0) { r = rcReadVarint(u8, i); d.timeUs = r[0]; i = r[1]; }
+      else if (wt === 2 && (f === 10 || f === 11 || f === 12 || f === 20 ||
+                            f === 21 || f === 22 || f === 23 || f === 24 || f === 30)) {
+        r = rcReadVarint(u8, i); const len = r[0]; i = r[1];   // past the length
+        body = u8.subarray(i, i + len); bodyF = f; i += len;
+      }
+      else i = rcSkip(u8, i, wt);
+    }
+    if (type.startsWith('unknown')) return {type};
+    d.type = type;
+    if (body !== null) {
+      const res = rcDecBody(bodyF, body);
+      let n = 0; for (const k in res) n++;   // like Python `if body:` truthiness
+      if (n) Object.assign(d, res);
+    }
+    return d;
+  } catch (e) {
+    return null;
   }
-  const body = RC_BODIES[t];
-  if (body) {
-    const b = env[RC_ENV[body[0]][0]];
-    if (b) Object.assign(out, b);          // hello/screen_meta/input_ack/
-  }                                        // wheel/key/cursor/text keys match
-  if (t === 'text' || t === 'clipboard_set' || t === 'clipboard')
-    out.text = out.text || '';
-  return out;
 }
 /*RC-PROTO-END*/
+
 
 const status = (t, cls) => { const p = $('pill'); p.textContent = t; p.className = cls || ''; };
 const setMsg = t => { $('msg').textContent = t; };
