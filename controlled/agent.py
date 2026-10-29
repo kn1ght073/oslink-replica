@@ -14,8 +14,13 @@ Video path mirrors the original app's data plane:
     capture -> VideoFrame -> aiortc H.264 encoder -> RTP/SRTP -> P2P -> viewer
 
 Input path mirrors the original input plane:
-    viewer pointer [0,1] -> datachannel JSON -> denormalize to pixels ->
-    SendInput / pyautogui / xdotool injection
+    controller pointer [0,1] -> datachannel (JSON or rc.Msg protobuf) ->
+    denormalize to pixels -> SendInput / pyautogui / xdotool injection
+
+Multi-view (task #16a): one agent serves N controllers at once — every
+controller gets its own peer connection + control datachannel, all fed
+from ONE shared screen capture; input is last-writer-wins across
+controllers (each controller keeps its own seq/ack space).
 
 Run (Windows — the classic case, now 30 fps):
     pip install aiortc mss numpy av websockets
@@ -407,6 +412,8 @@ class CaptureThread:
         self._guest_checked = 0.0
 
     def start(self, loop):
+        if self._thread is not None and self._thread.is_alive():
+            return      # shared capture already running (multi-view #16a)
         self.event = asyncio.Event()
         self._running = True
         self._thread = threading.Thread(target=self._run, args=(loop,),
@@ -487,12 +494,17 @@ class ScreenTrack(MediaStreamTrack):
     kind = "video"
 
     def __init__(self, fps: int = 30, max_width: int = 1920, monitor: int = 1,
-                 window=None, guest_view=None):
+                 window=None, guest_view=None, cap: CaptureThread = None):
         super().__init__()
         self.fps = fps
         self.max_width = max_width
-        self.cap = CaptureThread(monitor=monitor, window=window,
-                                 guest_view=guest_view)
+        # cap= shares ONE CaptureThread across N viewer tracks (multi-view
+        # #16a): every track paces independently but reads the same
+        # latest-slot frame (asyncio.Event.set wakes all waiters). Only the
+        # owner stops the thread — a shared capture outlives its viewers.
+        self._owns_cap = cap is None
+        self.cap = cap if cap is not None else CaptureThread(
+            monitor=monitor, window=window, guest_view=guest_view)
         self.on_resize = None
         self._last_pts = -1
         self._t0 = None
@@ -521,7 +533,8 @@ class ScreenTrack(MediaStreamTrack):
         loop = asyncio.get_event_loop()
         if not hasattr(self, "_started"):
             self._started = True
-            self.cap.on_resize = self.on_resize
+            if getattr(self.cap, "on_resize", None) is None:
+                self.cap.on_resize = self.on_resize
             self.cap.start(loop)
             self._report_t = time.monotonic()
 
@@ -578,8 +591,13 @@ class ScreenTrack(MediaStreamTrack):
             self._report_t, self._report_n = now2, self._sent
         return video
 
-    async def stop(self):
-        self.cap.stop()
+    def stop(self):
+        # sync on purpose: aiortc's rtcrtpsender calls track.stop() WITHOUT
+        # awaiting (aiortc issue) — an async def here leaves an unawaited
+        # coroutine warning on every viewer disconnect. All stop work is
+        # synchronous anyway (flags + super().stop()).
+        if self._owns_cap:
+            self.cap.stop()
         super().stop()
 
 
@@ -676,7 +694,7 @@ class PatternTrack(MediaStreamTrack):
             self._task = asyncio.ensure_future(self.run())
         return await self._queue.get()
 
-    async def stop(self):
+    def stop(self):    # sync — see ScreenTrack.stop for why
         self._running = False
         super().stop()
 
@@ -823,8 +841,38 @@ def apply_sender_bitrate(pc, bitrate_bps: int):
 
 # ───────────────────────── WebRTC wiring ───────────────────────────────
 
+class ViewerSession:
+    """State for ONE connected controller (multi-view #16a: there are N).
+
+    Everything per-viewer lives here: the RTCPeerConnection, its view
+    track (own pacing/pts over the shared capture), the control
+    datachannel, the protobuf-framing flag, its bitrate ceiling and its
+    InputHandler — each controller has its OWN seq space, so acks and
+    missing-lists never mix between controllers.
+    """
+
+    def __init__(self, pid: str):
+        self.pid = pid
+        self.pc: RTCPeerConnection = None
+        self.track = None
+        self.control = None
+        self.input_handler = None
+        self.bitrate = 0
+        self.pb = False   # protobuf framing negotiated (JSON until proven)
+
+
 class AgentSession:
-    """One agent connection: joins a room, answers one viewer at a time."""
+    """One agent connection: joins a room, serves N viewers at once.
+
+    Multi-view (task #16a): every controller gets its own peer
+    connection, control datachannel and input/ack state, all fanning
+    out of ONE shared capture — a single mss grab loop whose latest
+    frame every viewer's track reads and encodes independently.
+    Offers are keyed by the signaling server's pid, so a second viewer
+    joining (or an old one leaving) never disturbs the others. Input is
+    last-writer-wins: any controller may inject; two controllers typing
+    at once interleave on the machine like two local users would.
+    """
 
     def __init__(self, ws, room, token, args, touch=None):
         self.ws = ws
@@ -832,15 +880,12 @@ class AgentSession:
         self.token = token
         self.args = args
         self.touch = touch          # LDPlayer/Android touch injector
+        self.viewers = {}           # pid -> ViewerSession
+        self.injector = None        # ONE injector — it is one machine
+        self.shared_cap = None      # ONE capture — fans out to all tracks
         self.bitrate = int(getattr(args, "bitrate", 4000)) * 1000
-        self.pc: RTCPeerConnection = None
-        self.track = None
-        self.injector = None
-        self.control = None
-        self.input_handler = None
-        self.pb = False   # protobuf framing negotiated (JSON until proven)
 
-    def make_pc(self) -> RTCPeerConnection:
+    def make_pc(self, v: ViewerSession) -> RTCPeerConnection:
         from aiortc import RTCConfiguration
 
         pc = RTCPeerConnection(configuration=RTCConfiguration(
@@ -849,32 +894,38 @@ class AgentSession:
                                            None))))
 
         if self.args.test_pattern:
-            self.track = PatternTrack(fps=self.args.fps)
+            v.track = PatternTrack(fps=self.args.fps)
         else:
-            self.track = ScreenTrack(fps=self.args.fps,
-                                     max_width=self.args.max_width,
-                                     monitor=self.args.monitor,
-                                     window=getattr(self.args, "window", None),
-                                     guest_view=self.touch)
-        self.injector = Injector(screen_w=self.track.w or 1920,
-                                 screen_h=self.track.h or 1080)
-        self.track.on_resize = self.injector.resize
-        # ONE persistent handler per session — its seq bookkeeping drives
-        # the input_ack / missing-list feedback (like MultiTouchRsp).
-        self.input_handler = InputHandler(self.injector, touch=self.touch)
-        pc.addTrack(self.track)
+            if self.shared_cap is None:
+                self.shared_cap = CaptureThread(
+                    monitor=self.args.monitor,
+                    window=getattr(self.args, "window", None),
+                    guest_view=self.touch)
+            v.track = ScreenTrack(fps=self.args.fps,
+                                  max_width=self.args.max_width,
+                                  cap=self.shared_cap)
+        if self.injector is None:
+            self.injector = Injector(screen_w=v.track.w or 1920,
+                                     screen_h=v.track.h or 1080)
+        v.track.on_resize = self.injector.resize
+        # ONE persistent handler per viewer — its seq bookkeeping drives
+        # the input_ack / missing-list feedback (like MultiTouchRsp), in
+        # that viewer's own seq space.
+        v.input_handler = InputHandler(self.injector, touch=self.touch)
+        v.bitrate = self.bitrate
+        pc.addTrack(v.track)
 
         # The CONTROLLER creates the "control" datachannel in its offer;
         # we attach to it here — same as the original app, where the phone
         # owns the input channel.
         @pc.on("datachannel")
         def on_datachannel(channel):
-            log.info("controller datachannel: %s", channel.label)
-            self.control = channel
+            log.info("viewer %s datachannel: %s", v.pid, channel.label)
+            v.control = channel
 
             @channel.on("open")
             def on_open():
-                self._announce(channel)
+                self._announce(v, channel)
 
             @channel.on("message")
             def on_message(raw):
@@ -888,8 +939,8 @@ class AgentSession:
                     if msg is None:
                         log.debug("bad protobuf frame dropped")
                         return
-                    if not self.pb:
-                        self.pb = True
+                    if not v.pb:
+                        v.pb = True
                         log.info("control channel: protobuf framing on")
                 else:
                     try:
@@ -898,10 +949,10 @@ class AgentSession:
                         msg = None
                 if isinstance(msg, dict):
                     if msg.get("type") == "hello":
-                        self._apply_hello(msg)
-                    for reply in self.input_handler.handle_dict(msg):
+                        self._apply_hello(v, msg)
+                    for reply in v.input_handler.handle_dict(msg):
                         try:
-                            if self.pb and rcpb is not None:
+                            if v.pb and rcpb is not None:
                                 channel.send(rcpb.encode_msg(reply))
                             else:
                                 channel.send(json.dumps(reply))
@@ -911,41 +962,43 @@ class AgentSession:
             # aiortc sets readyState="open" BEFORE emitting "datachannel",
             # so the "open" event may already have fired — announce now if so.
             if channel.readyState == "open":
-                self._announce(channel)
+                self._announce(v, channel)
 
         @pc.on("connectionstatechange")
         async def on_state():
-            log.info("pc state: %s", pc.connectionState)
+            log.info("pc[%s] state: %s", v.pid, pc.connectionState)
             if pc.connectionState in ("failed", "closed"):
-                await self.close_pc()
+                await self._drop_viewer(v.pid)
 
-        self.pc = pc
+        v.pc = pc
         return pc
 
-    def _apply_hello(self, m):
+    def _apply_hello(self, v: ViewerSession, m):
         """Optional runtime quality hints from the controller (URL params
         ?w=&fps=&bw=). Clamped by the agent's own limits — a controller can
         only lower them, like the original where the phone picks the stream
-        quality within the profile the host negotiated."""
+        quality within the profile the host negotiated. Per-viewer: one
+        viewer asking for 720p must not downgrade the others."""
         a = self.args
-        if m.get("pb") and rcpb is not None and not self.pb:
+        if m.get("pb") and rcpb is not None and not v.pb:
             # controller speaks protobuf (remotecontrol.proto framing) —
             # everything we send from now on is binary rc.Msg frames; the
             # controller confirms by seeing its first binary frame from us
-            self.pb = True
-            log.info("control channel: controller offered protobuf — using it")
+            v.pb = True
+            log.info("control channel: viewer %s offered protobuf — using it",
+                     v.pid)
         try:
             if m.get("mw"):
-                self.track.set_max_width(min(int(m["mw"]), a.max_width))
+                v.track.set_max_width(min(int(m["mw"]), a.max_width))
             if m.get("fps"):
-                self.track.set_fps(min(int(m["fps"]), a.fps))
+                v.track.set_fps(min(int(m["fps"]), a.fps))
             if m.get("bw"):
-                self.bitrate = min(int(m["bw"]), a.bitrate * 1000)
-                apply_sender_bitrate(self.pc, self.bitrate)
+                v.bitrate = min(int(m["bw"]), a.bitrate * 1000)
+                apply_sender_bitrate(v.pc, v.bitrate)
         except Exception as e:  # noqa: BLE001
             log.debug("hello quality hints ignored: %s", e)
 
-    def _announce(self, channel):
+    def _announce(self, v: ViewerSession, channel):
         """Announce screen size on channel open (the original's HELLO)."""
         meta = {"type": "screen_meta",
                 "w": self.injector.w or 1920,
@@ -955,32 +1008,49 @@ class AgentSession:
             channel.send(json.dumps(meta))
         except Exception:  # noqa: BLE001
             pass
-        print("[agent] controller connected — streaming "
+        print("[agent] viewer", v.pid, "connected —",
+              f"{len(self.viewers)} viewer(s) live, streaming "
               f"{self.injector.w or '?'}x{self.injector.h or '?'}")
 
-    def _handle_input(self, raw: str):  # kept for tests
-        return self.input_handler.handle(raw)
+    async def _drop_viewer(self, pid):
+        """Tear down ONE viewer's session; the shared capture dies only
+        with the LAST viewer (the others keep streaming)."""
+        v = self.viewers.pop(pid, None)
+        if v is None:
+            return
+        if v.pc is not None:
+            try:
+                await v.pc.close()
+            except Exception:  # noqa: BLE001
+                pass
+        if v.track is not None:
+            try:
+                v.track.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        print(f"[agent] viewer {pid} gone — {len(self.viewers)} watching")
+        if not self.viewers and self.shared_cap is not None:
+            self.shared_cap.stop()
+            self.shared_cap = None
 
     async def close_pc(self):
-        if self.pc is not None:
-            try:
-                await self.pc.close()
-            except Exception:  # noqa: BLE001
-                pass
-        if self.track is not None:
-            try:
-                await self.track.stop()
-            except Exception:  # noqa: BLE001
-                pass
-        self.pc, self.track, self.control = None, None, None
-        self.input_handler = None
-        self.pb = False
+        """Tear down ALL viewer sessions + the shared capture
+        (signaling lost / agent shutting down)."""
+        for pid in list(self.viewers):
+            await self._drop_viewer(pid)
+        self.injector = None
 
     async def handle_offer(self, msg):
-        if self.pc is not None:
-            log.warning("new offer — replacing existing session")
-            await self.close_pc()
-        pc = self.make_pc()
+        # Offers are keyed by the sender's signaling pid: a NEW viewer adds
+        # a session; a re-offer from the SAME viewer replaces only its own
+        # session. Other viewers' streams keep running untouched.
+        pid = msg.get("pid") or f"viewer-{len(self.viewers) + 1}"
+        if pid in self.viewers:
+            log.info("new offer from %s — replacing that viewer's session", pid)
+            await self._drop_viewer(pid)
+        v = ViewerSession(pid)
+        self.viewers[pid] = v
+        pc = self.make_pc(v)
         sdp = msg["sdp"]
         await pc.setRemoteDescription(
             RTCSessionDescription(sdp["sdp"], sdp["type"]))
@@ -991,17 +1061,18 @@ class AgentSession:
                 log.info("controller did not offer H.265 — using H.264")
         answer = await pc.createAnswer()
         await pc.setLocalDescription(answer)
-        apply_sender_bitrate(pc, self.bitrate)   # 1 Mbps default is too low
+        apply_sender_bitrate(pc, v.bitrate)      # 1 Mbps default is too low
         await self.ws.send(json.dumps({
-            "op": "sdp", "to": msg.get("pid"),
+            "op": "sdp", "to": pid,
             "sdp": {"type": pc.localDescription.type,
                     "sdp": pc.localDescription.sdp}}))
-        print(f"[agent] answered offer from {msg.get('pid', '?')} — waiting for media")
+        print(f"[agent] answered offer from {pid} "
+              f"({len(self.viewers)} viewer(s) live) — waiting for media")
 
     async def run(self):
         await self.ws.send(json.dumps({"op": "join", "role": "agent",
                                        "room": self.room, "token": self.token}))
-        print(f"[agent] joined room '{self.room}' — waiting for a controller…")
+        print(f"[agent] joined room '{self.room}' — waiting for controllers…")
         try:
             async for raw in self.ws:
                 msg = json.loads(raw)
@@ -1016,21 +1087,24 @@ class AgentSession:
                 if op == "peer_joined":
                     log.info("sig: %s %s", op, msg.get("role", ""))
                     if msg.get("role") == "viewer":
-                        print("[agent] viewer in room — waiting for its offer")
+                        print(f"[agent] viewer {msg.get('pid', '?')} in room "
+                              f"— waiting for its offer")
                     continue
                 if op == "peer_left":
                     log.info("sig: %s %s", op, msg.get("role", ""))
                     if msg.get("role") == "viewer":
-                        await self.close_pc()
-                        print("[agent] viewer left — waiting for a new controller…")
+                        await self._drop_viewer(msg.get("pid"))
                     continue
                 if op == "sdp":
                     if msg.get("sdp", {}).get("type") == "offer":
                         await self.handle_offer(msg)
                     continue
                 if op == "ice":
+                    # relayed ICE carries the SENDER's pid — route it to
+                    # that viewer's peer connection only.
                     cand = msg.get("candidate")
-                    if cand and self.pc is not None:
+                    v = self.viewers.get(msg.get("pid"))
+                    if cand and v is not None and v.pc is not None:
                         # browsers trickle JSON candidates ({candidate:
                         # "candidate:...", sdpMid, sdpMLineIndex}); aiortc
                         # wants an RTCIceCandidate — parse the SDP line.
@@ -1044,7 +1118,7 @@ class AgentSession:
                             c.sdpMLineIndex = cand.get("sdpMLineIndex", 0)
                         else:
                             c = cand
-                        await self.pc.addIceCandidate(c)
+                        await v.pc.addIceCandidate(c)
                     continue
                 if op == "pong":
                     continue

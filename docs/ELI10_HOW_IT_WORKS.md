@@ -205,11 +205,12 @@ typed anywhere. That's the matchmaker's job:
   phone's browser opens that link and joins the same room — and the
   matchmaker introduces them. The link **is** the pairing.
 
-One honest warning about "Mac *and* phone at the same time": today the
-replica's agent talks to **one controller at a time** — if a second
-browser joins and offers, it politely replaces the first. Watching the
-same room from two screens at once (like the original's multi-view) is on
-the to-do list, not done yet.
+About "Mac *and* phone at the same time": the agent runs **one** photocopier
+(the screen capture) and hands copies to every controller — a second browser
+joining gets its own private stream without bothering the first (multi-view).
+One rule though: there is only one keyboard/mouse on the PC, so if two
+controllers poke at the same time, both pokes happen — last writer wins,
+like two kids sharing one crayon.
 
 ## 7. The whole loop, once more
 

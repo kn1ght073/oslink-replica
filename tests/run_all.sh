@@ -29,6 +29,9 @@ echo
 echo "== end-to-end (server + agent + viewer) =="
 "$PY" test_e2e.py
 echo
+echo "== multi-view rooms (one agent, two simultaneous viewers) =="
+"$PY" test_multiview.py
+echo
 echo "== end-to-end TLS (https/wss signaling, pinned self-signed cert) =="
 "$PY" test_tls.py
 echo

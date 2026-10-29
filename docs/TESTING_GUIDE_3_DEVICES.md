@@ -244,10 +244,10 @@ Stop the desktop agent; start LDPlayer, then the `--ldplayer` agent (§1.6):
 
 | # | Operation | Expected (current build) |
 |---|---|---|
-| D1 | Mac connected → phone taps Connect | *Agent serves ONE controller: the new offer replaces the session — Mac's video stops, phone takes over. (Multi-view is backlog #16, not built yet)* |
-| D2 | Phone connected → Mac taps Connect again | *Control flips back to the Mac* |
-| D3 | Ctrl+C the agent, restart it | *Browser reconnects by itself when the agent rejoins the room* |
-| D4 | Close the phone tab, reopen the bookmark | *Back in control within seconds* |
+| D1 | Mac connected → phone taps Connect | **Multi-view (task #16a): both stay live now** — the agent answers both; each gets its own stream and input seq space. Input is last-writer-wins: whichever controller touched last owns the current gesture |
+| D2 | Phone connected → Mac taps Connect again | *Same — Mac re-negotiates its own session; the phone's video never stops* |
+| D3 | Ctrl+C the agent, restart it | *All controllers reconnect by themselves when the agent rejoins the room* |
+| D4 | Close the phone tab, reopen the bookmark | *Back in control within seconds — closing/reopening only replaces that viewer's session* |
 | D5 | (optional) Start the agent with `--token wrong` | *Rejected (`bad token`) — proves the room gate works* |
 
 ### Stage E — relay test on your Windows machine (the paused S1 task)
@@ -274,6 +274,21 @@ the paused task.
    mobile carrier blocks direct UDP — that's Stage E's relay doing its
    real job.* Then E1+E2 must be running, with
    `--external-ip <your-public-ip>` added to mini_turn if it's behind NAT.
+
+### Stage G — multi-view rooms (task #16a, 5 min)
+
+The agent now serves **many controllers at once** — Mac and phone can
+both watch/control *simultaneously*. Each gets its own peer connection,
+stream, and input-ack sequence space; all streams fan out from one shared
+screen capture (so agent CPU grows per viewer, capture doesn't).
+
+| # | Operation | Expected |
+|---|---|---|
+| G1 | Mac connected & streaming → connect the phone **without** touching the Mac | *Both show live video at the same time; Mac's stream never pauses when the phone joins* |
+| G2 | Drag on the Mac, then immediately drag on the phone | *Both drags land — input is last-writer-wins (two controllers interleave like two local users; that's the documented design, not a race bug)* |
+| G3 | Watch the agent console | *`2 viewer(s) live, streaming …` while both are connected; each viewer gets a `connected` line with its id* |
+| G4 | Close the phone tab while the Mac keeps playing | *Mac's video keeps flowing (`viewer … gone — 1 watching`); the shared capture stops only when the last viewer leaves* |
+| G5 | Connect a second Mac (or a new tab) and send 100+ rapid touches from two controllers at once | *Each controller's `input_ack` reports **its own** seq 100 — the two seq spaces never mix (agent-verified by `tests/test_multiview.py`)* |
 
 ### Quality knobs to experiment with (any stage)
 
@@ -308,8 +323,9 @@ Device: Mac M1 / Safari 18 · Phone: Pixel 7 / Chrome 130 · PC: <cpu/gpu>
 Stage B: fps HUD ~28-31, tap lag feels <100 ms, drag smooth
 Stage C: pinch works in Maps; portrait letterbox correct
 Odd: text bar dropped the first character once after reconnect
-Stage D: handover replaces cleanly; server restart took ~40 s to rejoin
+Stage D: both controllers stayed live; server restart took ~40 s to rejoin
 Stage E: mini_turn 42/42 green; phone pill still host/srflx on LAN
+Stage G: Mac+phone simultaneous; G4 phone-left did not disturb Mac video
 ```
 
 Failures + the exact stage/item number are gold — paste them back and they
@@ -319,7 +335,8 @@ become fix-list items.
 
 | Behavior | Why it's expected |
 |---|---|
-| Second controller kicks the first | one-session design (backlog #16 multi-view) |
+| Two controllers typing at once interleave | multi-view input is last-writer-wins by design (#16a) — coordinate like two people at one keyboard |
+| Agent CPU rises with each connected viewer | every viewer is its own encoder; capture is shared — close viewers you're not using |
 | UAC prompt can't be clicked | Windows Secure Desktop blocks all injection (same as TeamViewer) |
 | No right-click/hover in LDPlayer mode | a touchscreen has neither — by design |
 | Phone on mobile data can't reach `192.168.x.x` | private LAN address — needs TURN/port-forward (Stage F) |
